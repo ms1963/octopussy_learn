@@ -56,7 +56,7 @@ class TestFastTargetedCoverage(unittest.TestCase):
         # OpenRouter
         op = OpenRouterProvider(api_key="key", model="openai/gpt-4o", timeout=1)
         self.assertIn("gpt-4o", op.get_model_name())
-        with patch("requests.post") as mock_p:
+        with patch("octopussy.llm.openrouter.requests.post") as mock_p:
             mock_p.return_value.status_code = 200
             mock_p.return_value.json.return_value = {"choices": [{"message": {"content": "op_res"}}]}
             mock_p.return_value.iter_lines.return_value = [b'data: {"choices": [{"delta": {"content": "token"}}]}', b'data: [DONE]']
@@ -66,7 +66,7 @@ class TestFastTargetedCoverage(unittest.TestCase):
         # Ollama
         ol = OllamaProvider(model="llama3", base_url="http://localhost:11434")
         self.assertIn("llama3", ol.get_model_name())
-        with patch("requests.post") as mock_p:
+        with patch("octopussy.llm.ollama.requests.post") as mock_p:
             mock_p.return_value.status_code = 200
             mock_p.return_value.json.return_value = {"message": {"content": "ol_res"}}
             mock_p.return_value.iter_lines.return_value = [b'{"message": {"content": "ol_token"}}']

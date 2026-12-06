@@ -163,7 +163,7 @@ security:
         openrouter = OpenRouterProvider(api_key="mock_key", model="claude-3-5-sonnet")
         self.assertEqual(openrouter.get_model_name(), "openrouter/claude-3-5-sonnet")
 
-        with patch("requests.post") as mock_post:
+        with patch("octopussy.llm.openrouter.requests.post") as mock_post:
             mock_resp = MagicMock()
             mock_resp.json.return_value = {
                 "choices": [{"message": {"content": "OpenRouter generated reply"}}],
@@ -180,7 +180,7 @@ security:
         ollama = OllamaProvider(base_url="http://localhost:11434", model="llama3")
         self.assertEqual(ollama.get_model_name(), "ollama/llama3")
 
-        with patch("requests.post") as mock_post:
+        with patch("octopussy.llm.ollama.requests.post") as mock_post:
             mock_resp = MagicMock()
             mock_resp.json.return_value = {
                 "message": {"content": "Ollama generated reply"},
