@@ -1,0 +1,6 @@
+# Octopussy Enterprise Agentic AI Platform
+# Note: Octopussy features built-in standard-library fallbacks for zero-dependency execution.
+# Installing these optional packages is recommended for full feature parity:
+
+requests>=2.31.0
+pyyaml>=6.0

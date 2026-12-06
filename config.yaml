@@ -1,0 +1,175 @@
+# ==============================================================================
+# Octopussy Agentic AI Platform — Complete Production Configuration
+# Version: 1.2.0 (POSIX & GoF Pattern Compliant)
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. CORE APPLICATION RUNTIME
+# ------------------------------------------------------------------------------
+name: "Octopussy"
+env: "production"                 # Options: development, staging, production
+log_level: "INFO"                 # Options: DEBUG, INFO, WARNING, ERROR, CRITICAL
+data_dir: "data"
+plugins_dir: "plugins"
+wiki_dir: "data/wiki"
+default_language: "en"            # Options: en, de, fr, es, it, zh, ja
+subagent_limit: 8
+
+# ------------------------------------------------------------------------------
+# 2. LLM (LARGE LANGUAGE MODEL) & MULTI-PROVIDER FAILOVER
+# ------------------------------------------------------------------------------
+llm:
+  # Primary LLM Provider
+  provider: "openrouter"          # Primary: openrouter (Gateway to 200+ models)
+  model: "openai/gpt-4o-mini"     # Target Model: openai/gpt-4o-mini
+  base_url: "https://openrouter.ai/api/v1"
+  api_key: "${OPENROUTER_API_KEY}" # Injected via environment or direct string
+  temperature: 0.7
+  max_tokens: 2048
+
+  # Fallback LLM Provider (Autonomous Failover via Circuit Breaker)
+  fallback_provider: "ollama"     # Fallback: Local privacy runner
+  fallback_model: "gemma4:12b"    # Fallback Model: gemma4:12b
+  fallback_base_url: "http://localhost:11434"
+  fallback_api_key: null
+
+  # List of alternative fallback model tags for cascading retries
+  fallback_models:
+    - "gemma4:12b"
+    - "llama3.1:8b"
+    - "mistral:latest"
+
+# ------------------------------------------------------------------------------
+# 3. JEV SYSTEM-1 CALIBRATED DECISION ENGINE (Michael Stal Reflex Architecture)
+# ------------------------------------------------------------------------------
+jev:
+  enabled: true                   # Enable sub-millisecond reflex routing
+  mode: "system1"                 # Options: system1 (reflex fast-path), system2 (deep deliberate)
+  confidence_threshold: 0.85      # Confidence boundary to trigger reflex vs full LLM deliberation
+  temperature_scaling: 1.2        # Probability smoothing factor for calibrated decision making
+  calibration_window: 100         # Rolling evaluation window for score calibration
+  fast_path_intents:              # Intents evaluated for instantaneous reflex execution (< 1ms)
+    - "calculation"
+    - "query_status"
+    - "wiki_search"
+    - "help"
+    - "system_diagnostics"
+    - "decompose_and_plan"
+
+# ------------------------------------------------------------------------------
+# 4. MCP 2.0 (MODEL CONTEXT PROTOCOL) CLIENT & SERVER
+# ------------------------------------------------------------------------------
+mcp:
+  enabled: true
+  protocol_version: "2026-07-28"  # Modern MCP specification protocol version
+  servers:
+    - name: "filesystem_tools"
+      transport: "stdio"          # Options: stdio, http_sse
+      command: ["python3", "-m", "octopussy.mcp.server"]
+      url: null
+      protocol_version: "2026-07-28"
+      timeout: 30
+      env:
+        PYTHONUNBUFFERED: "1"
+
+    - name: "remote_gateway"
+      transport: "http_sse"
+      command: null
+      url: "http://127.0.0.1:9090/sse"
+      protocol_version: "2026-07-28"
+      timeout: 45
+      env: {}
+
+# ------------------------------------------------------------------------------
+# 5. ENTERPRISE RESILIENCE & FAULT TOLERANCE
+# ------------------------------------------------------------------------------
+resilience:
+  circuit_breaker:
+    failure_threshold: 3          # Consecutive failures before tripping OPEN
+    recovery_time: 30             # Cooldown seconds before HALF-OPEN transition
+    expected_exceptions:
+      - "ConnectionError"
+      - "TimeoutError"
+      - "HTTPError"
+
+  backoff:
+    max_retries: 3
+    base_delay: 0.5               # Initial retry pause in seconds
+    max_delay: 10.0               # Maximum ceiling retry pause
+    exponential_factor: 2.0
+    jitter: true
+
+  rate_limiter:
+    max_requests: 120
+    window_seconds: 60            # Sliding window in seconds
+
+# ------------------------------------------------------------------------------
+# 6. MEMORY & KARPATHY LLM WIKI
+# ------------------------------------------------------------------------------
+memory:
+  working_memory:
+    max_turns: 30                 # Sliding conversation context window
+  episodic_memory:
+    storage_path: "data/memory/episodic.json"
+    auto_flush_interval: 60       # Periodic write to persistent storage (seconds)
+  wiki:
+    root_path: "data/wiki"
+    index_file: "data/wiki/INDEX.md"
+    auto_link: true
+
+# ------------------------------------------------------------------------------
+# 7. MULTI-AGENT WORKFLOWS & COLLABORATION PATTERNS
+# ------------------------------------------------------------------------------
+workflows:
+  default_engine: "react"         # Options: react, plan_execute, reflection, judge
+  pipeline:
+    max_stages: 10
+  blackboard:
+    consensus_quorum: 0.67
+  coordinator:
+    parallel_workers: 4
+
+# ------------------------------------------------------------------------------
+# 8. MULTI-MODAL & CHANNELS GATEWAY
+# ------------------------------------------------------------------------------
+channels:
+  gateway_enabled: true
+  webhook:
+    enabled: true
+    bind_host: "0.0.0.0"
+    port: 8088
+    path: "/webhook"
+  telegram:
+    enabled: false
+    bot_token: "${TELEGRAM_BOT_TOKEN}"
+    poll_interval: 2.0
+  email:
+    enabled: false
+    smtp_host: "smtp.corp.internal"
+    smtp_port: 587
+    imap_host: "imap.corp.internal"
+    imap_port: 993
+    username: "octopussy@corp.internal"
+    password: "${EMAIL_PASSWORD}"
+
+# ------------------------------------------------------------------------------
+# 9. SCHEDULER & AUTONOMOUS BACKGROUND AUDITS
+# ------------------------------------------------------------------------------
+scheduler:
+  engine_enabled: true
+  persistence_path: "data/scheduler/tasks.json"
+  tick_interval: 1.0              # Internal loop tick in seconds
+
+# ------------------------------------------------------------------------------
+# 10. SECURITY & TOKEN BUDGET GOVERNANCE
+# ------------------------------------------------------------------------------
+security:
+  secret_key: "${OCTO_SECRET_KEY:-octopussy-enterprise-token-2026}"
+  enable_guardrails: true
+  token_budget_default: 100000    # Default token allocation per session
+  token_budget_global: 1000000    # Platform-wide safety threshold
+  allowed_domains:
+    - "*.siemens.com"
+    - "*.openrouter.ai"
+    - "localhost"
+    - "127.0.0.1"

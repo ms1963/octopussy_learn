@@ -1,0 +1,35 @@
+{
+  "llm": {
+    "provider": "aws",
+    "model": "meta.llama3-3-70b-instruct-v1:0",
+    "base_url": "https://bedrock-runtime.eu-central-1.amazonaws.com/model",
+    "temperature": 0.7,
+    "max_tokens": 2048,
+    "api_key": "aws-access-key-id",
+    "fallback_provider": "azure",
+    "fallback_model": "gpt-4o-mini",
+    "fallback_base_url": "https://octopussy-dr.openai.azure.com/openai/deployments/gpt-4o-mini-deployment",
+    "fallback_api_key": "azure-dr-key"
+  },
+  "jev": {
+    "enabled": true,
+    "mode": "system1",
+    "confidence_threshold": 0.85,
+    "temperature_scaling": 1.2,
+    "calibration_window": 100,
+    "fast_path_intents": [
+      "calculation",
+      "query_status",
+      "wiki_search",
+      "help"
+    ]
+  },
+  "mcp": {
+    "enabled": true,
+    "protocol_version": "2026-07-28",
+    "servers": []
+  },
+  "plugins_dir": "plugins",
+  "wiki_dir": "data/wiki",
+  "log_level": "INFO"
+}

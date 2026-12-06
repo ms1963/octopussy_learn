@@ -1,0 +1,49 @@
+{
+  "system": {
+    "log_level": "INFO",
+    "plugins_dir": "plugins"
+  },
+  "llm": {
+    "provider": "openrouter",
+    "model": "openai/gpt-4o-mini",
+    "base_url": "https://openrouter.ai/api/v1",
+    "api_key": "YOUR_OPENROUTER_API_KEY",
+    "fallback_provider": "ollama",
+    "fallback_model": "llama3.1:8b",
+    "temperature": 0.5,
+    "max_tokens": 2048
+  },
+  "jev": {
+    "enabled": true,
+    "mode": "system1",
+    "confidence_threshold": 0.85,
+    "temperature_scaling": 1.2,
+    "calibration_window": 100,
+    "fast_path_intents": ["calculation", "query_status", "wiki_search", "help"]
+  },
+  "mcp": {
+    "enabled": true,
+    "servers": [
+      {
+        "name": "filesystem-server",
+        "transport": "stdio",
+        "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "./data"]
+      },
+      {
+        "name": "remote-tools-service",
+        "transport": "http_sse",
+        "url": "http://localhost:3000/sse"
+      }
+    ]
+  },
+  "memory": {
+    "wiki_dir": "data/wiki",
+    "auto_synthesis": true
+  },
+  "security": {
+    "enforce_rbac": true,
+    "global_token_budget": 500000,
+    "per_user_token_budget": 25000,
+    "redact_pii_and_secrets": true
+  }
+}

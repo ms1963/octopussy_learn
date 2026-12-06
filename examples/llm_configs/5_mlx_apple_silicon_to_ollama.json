@@ -1,0 +1,33 @@
+{
+  "llm": {
+    "provider": "mlx",
+    "model": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+    "base_url": "http://localhost:8080/v1",
+    "temperature": 0.7,
+    "max_tokens": 2048,
+    "fallback_provider": "ollama",
+    "fallback_model": "llama3.1:8b",
+    "fallback_base_url": "http://localhost:11434"
+  },
+  "jev": {
+    "enabled": true,
+    "mode": "system1",
+    "confidence_threshold": 0.85,
+    "temperature_scaling": 1.2,
+    "calibration_window": 100,
+    "fast_path_intents": [
+      "calculation",
+      "query_status",
+      "wiki_search",
+      "help"
+    ]
+  },
+  "mcp": {
+    "enabled": true,
+    "protocol_version": "2026-07-28",
+    "servers": []
+  },
+  "plugins_dir": "plugins",
+  "wiki_dir": "data/wiki",
+  "log_level": "INFO"
+}

@@ -1,0 +1,79 @@
+import time
+import json
+try:
+    import requests
+except ImportError:
+    from octopussy.utils import http as requests
+from typing import List, Dict, Any, Optional, Iterator
+from octopussy.llm.base import BaseLLMProvider, Message, LLMResponse
+
+class OllamaProvider(BaseLLMProvider):
+    """Real Ollama HTTP client connecting to local Ollama instance (default port 11434)."""
+    def __init__(self, model: str = "llama3", base_url: str = "http://localhost:11434", timeout: Optional[int] = None):
+        import os
+        resolved_timeout = timeout or int(os.getenv("OLLAMA_TIMEOUT", "15"))
+        self.timeout = resolved_timeout
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+
+    def get_model_name(self) -> str:
+        return f"ollama/{self.model}"
+
+    def generate(self, messages: List[Message], **kwargs) -> LLMResponse:
+        url = f"{self.base_url}/api/chat"
+        payload = {
+            "model": self.model,
+            "messages": [{"role": m.role, "content": m.content} for m in messages],
+            "stream": False,
+            "options": {
+                "temperature": kwargs.get("temperature", 0.7)
+            }
+        }
+        start = time.perf_counter()
+        resp = requests.post(url, json=payload, timeout=self.timeout)
+        latency = (time.perf_counter() - start) * 1000.0
+        resp.raise_for_status()
+        data = resp.json()
+
+        content = data.get("message", {}).get("content", "")
+        prompt_tokens = data.get("prompt_eval_count", 0)
+        completion_tokens = data.get("eval_count", 0)
+
+        return LLMResponse(
+            content=content,
+            model=self.model,
+            provider="ollama",
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=prompt_tokens + completion_tokens,
+            latency_ms=round(latency, 2),
+            raw_response=data
+        )
+
+    def generate_stream(self, messages: List[Message], **kwargs) -> Iterator[str]:
+        """Stream tokens directly from Ollama via newline-delimited JSON chunks."""
+        url = f"{self.base_url}/api/chat"
+        payload = {
+            "model": self.model,
+            "messages": [{"role": m.role, "content": m.content} for m in messages],
+            "stream": True,
+            "options": {
+                "temperature": kwargs.get("temperature", 0.7)
+            }
+        }
+        resp = requests.post(url, json=payload, stream=True, timeout=self.timeout)
+        resp.raise_for_status()
+
+        for line in resp.iter_lines():
+            if not line:
+                continue
+            line_str = line.decode("utf-8") if isinstance(line, bytes) else line
+            try:
+                data = json.loads(line_str)
+                token = data.get("message", {}).get("content", "")
+                if token:
+                    yield token
+                if data.get("done", False):
+                    break
+            except Exception:
+                continue

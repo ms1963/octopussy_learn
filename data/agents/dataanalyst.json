@@ -1,0 +1,11 @@
+{
+  "name": "DataAnalyst",
+  "role": "Data Specialist",
+  "description": "Analyzes tabular datasets and produces charts",
+  "skills": [
+    "calculator",
+    "csv_query"
+  ],
+  "status": "READY",
+  "created_at": "2026-12-01"
+}

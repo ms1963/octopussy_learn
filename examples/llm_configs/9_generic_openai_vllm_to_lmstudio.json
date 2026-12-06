@@ -1,0 +1,33 @@
+{
+  "llm": {
+    "provider": "generic_openai",
+    "model": "mistralai/Mistral-Large-Instruct-2407",
+    "base_url": "http://vllm-cluster.internal:8000/v1",
+    "temperature": 0.7,
+    "max_tokens": 2048,
+    "fallback_provider": "lmstudio",
+    "fallback_model": "local-model",
+    "fallback_base_url": "http://localhost:1234/v1"
+  },
+  "jev": {
+    "enabled": true,
+    "mode": "system1",
+    "confidence_threshold": 0.85,
+    "temperature_scaling": 1.2,
+    "calibration_window": 100,
+    "fast_path_intents": [
+      "calculation",
+      "query_status",
+      "wiki_search",
+      "help"
+    ]
+  },
+  "mcp": {
+    "enabled": true,
+    "protocol_version": "2026-07-28",
+    "servers": []
+  },
+  "plugins_dir": "plugins",
+  "wiki_dir": "data/wiki",
+  "log_level": "INFO"
+}

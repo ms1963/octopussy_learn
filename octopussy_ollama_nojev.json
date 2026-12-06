@@ -1,0 +1,38 @@
+{
+  "system": {
+    "log_level": "INFO",
+    "plugins_dir": "plugins"
+  },
+  "llm": {
+    "provider": "ollama",
+    "model": "llama3.1:8b",
+    "base_url": "http://localhost:11434",
+    "api_key": null,
+    "fallback_provider": null,
+    "fallback_model": null,
+    "temperature": 0.7,
+    "max_tokens": 2048
+  },
+  "jev": {
+    "enabled": false,
+    "mode": "disabled",
+    "confidence_threshold": 0.0,
+    "temperature_scaling": 1.0,
+    "calibration_window": 0,
+    "fast_path_intents": []
+  },
+  "mcp": {
+    "enabled": true,
+    "servers": []
+  },
+  "memory": {
+    "wiki_dir": "data/wiki",
+    "auto_synthesis": true
+  },
+  "security": {
+    "enforce_rbac": true,
+    "global_token_budget": 500000,
+    "per_user_token_budget": 25000,
+    "redact_pii_and_secrets": true
+  }
+}

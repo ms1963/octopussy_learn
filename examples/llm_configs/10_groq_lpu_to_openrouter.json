@@ -1,0 +1,34 @@
+{
+  "llm": {
+    "provider": "groq",
+    "model": "llama-3.3-70b-versatile",
+    "base_url": "https://api.groq.com/openai/v1",
+    "temperature": 0.7,
+    "max_tokens": 2048,
+    "api_key": "gsk_YOUR-GROQ-KEY",
+    "fallback_provider": "openrouter",
+    "fallback_model": "anthropic/claude-3.5-sonnet",
+    "fallback_base_url": "https://openrouter.ai/api/v1"
+  },
+  "jev": {
+    "enabled": true,
+    "mode": "system1",
+    "confidence_threshold": 0.85,
+    "temperature_scaling": 1.2,
+    "calibration_window": 100,
+    "fast_path_intents": [
+      "calculation",
+      "query_status",
+      "wiki_search",
+      "help"
+    ]
+  },
+  "mcp": {
+    "enabled": true,
+    "protocol_version": "2026-07-28",
+    "servers": []
+  },
+  "plugins_dir": "plugins",
+  "wiki_dir": "data/wiki",
+  "log_level": "INFO"
+}

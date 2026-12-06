@@ -1,0 +1,29 @@
+version: '3.8'
+
+services:
+  octopussy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: octopussy-platform
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+      - "8000:8000"
+    environment:
+      - OCTOPUSSY_ENV=production
+      - OCTOPUSSY_DATA_DIR=/app/data
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+    volumes:
+      - octopussy-data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  octopussy-data:
+    driver: local

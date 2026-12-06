@@ -1,0 +1,3 @@
+# ArchitecturePattern
+
+Multi-agent blackboard
