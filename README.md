@@ -1,5 +1,7 @@
 # 💠 Octopussy Agentic AI Platform — For Dummies
 
+[![CI](https://github.com/ms1963/octopussy_learn/actions/workflows/ci.yml/badge.svg)](https://github.com/ms1963/octopussy_learn/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 Welcome to **Octopussy**! This guide explains what the system does and how to set it up, configure it, and run it in simple steps.
 
 ---

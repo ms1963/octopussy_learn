@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- GitHub Actions CI workflow: unit tests on Python 3.10–3.12, stdlib-only smoke test, Docker image build.
+
 ## [1.0.0] - 2026-12-06
 
 First public release of the Octopussy Agentic AI Platform on GitHub
