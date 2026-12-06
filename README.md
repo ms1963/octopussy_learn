@@ -6,6 +6,15 @@ Welcome to **Octopussy**! This guide explains what the system does and how to se
 
 ---
 
+## Purpose & Scope
+
+I developed Octopussy to have a **basic Agentic AI platform in Python for teaching people about Agentic AI**.
+
+- **A teaching platform, not a feature-complete product:** Octopussy does not contain all Agentic AI features. More comprehensive platforms such as [Mercury Agent](https://github.com/ms1963/mercury_agent) offer a much broader feature set.
+- **A base for more complex platforms:** Octopussy is meant as a foundation for building more complex Agentic AI platforms. Just take the existing code and extend it, without needing to start from scratch.
+
+---
+
 ## 1. What is Octopussy?
 
 Think of **Octopussy** as an operating system for intelligent AI agents:
