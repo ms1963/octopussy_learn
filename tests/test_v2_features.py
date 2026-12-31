@@ -671,5 +671,18 @@ class TestRuntimeAndCLI(unittest.TestCase):
             MCPServerConfig(name="x", transport="websocket")
 
 
+class HelpTopicTests(unittest.TestCase):
+    def test_cli_help_passes_the_topic_on(self):
+        import contextlib
+        import io
+        from octopussy.cli import main
+        for topic, expected in (("harness", "Harness engineering"), ("multiagent", "Multi-agent teams"),
+                                ("nope", "Topic not found")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                main(["help", topic])
+            self.assertIn(expected, out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

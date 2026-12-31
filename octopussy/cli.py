@@ -56,7 +56,7 @@ def main(args: List[str] = None):
 
     # help / manual
     help_p = subparsers.add_parser("help", help="Show system documentation manual")
-    help_p.add_argument("topic", nargs="?", default=None, help="Help topic (e.g. jev, architecture)")
+    help_p.add_argument("topic", nargs="?", default=None, help="Help topic (e.g. mcp, tools, harness, skills, multiagent)")
 
     # run
     run_p = subparsers.add_parser("run", help="Execute an autonomous task directly via CLI")
@@ -158,7 +158,7 @@ def main(args: List[str] = None):
             print(f"[{check['status']}] {check['component']}: {check['details']}")
     elif args.command == "help":
         from octopussy.help.manual import get_platform_manual
-        print(get_platform_manual())
+        print(get_platform_manual(args.topic))
     elif args.command == "ui":
         from octopussy.ui.server import run_server
         print(f"\n=======================================================", flush=True)
