@@ -6,8 +6,8 @@ from octopussy.security.token_budget import TokenBudgetManager, TokenBudgetExcee
 class TestSecurityAndHarness(unittest.TestCase):
     def test_auth_and_rbac(self):
         auth = AuthManager()
-        # Admin pre-seeded
-        admin = auth.authenticate("octo-admin-secret-key-1234")
+        # Admin bootstrapped with a random key (no hardcoded key in 2.0)
+        admin = auth.authenticate(auth.admin.api_key)
         self.assertIsNotNone(admin)
         self.assertTrue(auth.check_permission(admin, "admin"))
 

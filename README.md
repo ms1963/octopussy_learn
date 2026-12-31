@@ -20,8 +20,11 @@ I developed Octopussy to have a **basic Agentic AI platform in Python for teachi
 Think of **Octopussy** as an operating system for intelligent AI agents:
 - **Instant Reflexes (Jev System-1):** Makes routing and tool decisions in less than 1 millisecond without waiting for slow AI models.
 - **Karpathy LLM Wiki:** An organized markdown knowledge base that stores and interlinks everything the agents learn.
-- **Model Context Protocol (MCP):** Connects to external tools and exposes its own tools via open standards.
-- **Multi-Agent Teams:** Lets multiple agents collaborate using proven patterns (Pipelines, Shared Blackboards, Coordinator-Workers, and Hierarchical Trees).
+- **Model Context Protocol (MCP), revision 2026-07-28 only:** Connects to external tools and exposes its own tools. Older revisions (with the `initialize` handshake) are refused.
+- **Polyglot Tools:** Build tools in Python, Node.js, Bash, C or any other language with a `tool.json` file.
+- **Agent Skills (agentskills.io) and Self-Learning:** Agents load skills on demand and propose new skills themselves; a human approves them.
+- **Harness with Guardrails:** Every tool call passes guardrails, a tool policy and, for dangerous tools, a human approval.
+- **Multi-Agent Teams:** Supervisor, sequential, parallel, review, debate, blackboard and handoff teams, plus the older workflows (Pipelines, Shared Blackboards, Coordinator-Workers, Hierarchical Trees).
 - **Self-Healing Doctor:** Automatically diagnoses problems and repairs missing folders and settings on its own.
 - **Modern Web Dashboard:** A dark cybernetic interface to chat with agents, inspect reasoning, and run tools.
 
@@ -102,8 +105,46 @@ python3 -m octopussy.cli run "wiki search Architecture"
 
 ### Option C: List All Available Tools
 ```bash
-python3 -m octopussy.cli tools
+python3 -m octopussy.cli tools          # local tools (built-in + polyglot)
+python3 -m octopussy.cli tools --mcp    # also connect the MCP servers from the config
 ```
+
+---
+
+### Option C2: What is new in 2.0
+
+**Build a tool in another language.** A tool is a folder with a `tool.json` and a program. The program reads its arguments as JSON from stdin and prints the result:
+```bash
+python3 -m octopussy.cli tools new reverse_text --lang node --dir tools   # also: python, bash, c
+```
+Examples: `examples/polyglot_tools/` (Python, Node.js, Bash, C).
+
+**Run the ReACT agent.** The agent sends name, description and input schema of every tool to the model (in the MCP `tools/list` format). Tool calls are parsed safely, even when arguments contain brackets, commas or code:
+```bash
+python3 -m octopussy.cli agent "Turn 'Hello, World (2026)!' into a slug"
+python3 -m octopussy.cli agent --allow shell "..."   # pre-approve one dangerous tool
+```
+
+**Skills (agentskills.io).** Skills live in `skills/<name>/SKILL.md`. Self-learned skills wait in quarantine until approved:
+```bash
+python3 -m octopussy.cli skills list
+python3 -m octopussy.cli skills validate skills/security-review
+python3 -m octopussy.cli skills pending
+python3 -m octopussy.cli skills approve <name>      # or: reject <name>
+```
+
+**Multi-agent teams.** Describe a team in JSON or YAML and run it:
+```bash
+python3 -m octopussy.cli team examples/teams/review_team.json "Explain prompt injection" --transcript
+```
+
+**MCP server (2026-07-28).**
+```bash
+python3 -m octopussy.mcp --tools-dir examples/polyglot_tools                 # stdio
+OCTOPUSSY_ADMIN_KEY=... python3 -m octopussy.mcp --http --port 8765          # Streamable HTTP, bearer key required
+```
+
+**Security.** Configuration and CLI cannot switch the harness off. It blocks prompt injection and secret leaks, enforces a tool policy (`harness` in `config.yaml`), asks before dangerous tools run, and marks every tool output and every message between agents as untrusted data. See `SECURITY.md`.
 
 ---
 
@@ -152,16 +193,19 @@ octopussy/
 │   ├── i18n/              # Multi-language translations
 │   ├── jev/               # Michael Stal's Jev System-1 Reflex Engine
 │   ├── llm/               # LLM providers (Ollama, OpenRouter, Failover)
-│   ├── mcp/               # Model Context Protocol 2.0 Client & Server (2026-07-28)
+│   ├── mcp/               # MCP client & server, revision 2026-07-28 only
 │   ├── memory/            # Working memory, Episodic memory, Karpathy Wiki
+│   ├── multiagent/        # Supervisor, sequential, parallel, review, debate, blackboard, handoff
 │   ├── multimodal/        # Speech and file attachments
 │   ├── resilience/        # Circuit Breakers, Sagas, Backoff, Rate limiters
 │   ├── scheduler/         # Scheduled and recurring task engine
-│   ├── security/          # RBAC, Prompt Guardrails, Token budgets
-│   ├── skills/            # AgentSkills.io specification and registry
-│   ├── tools/             # Built-in tools and tool registry
+│   ├── security/          # Agent harness, guardrails, RBAC, token budgets
+│   ├── skills/            # Agent Skills (agentskills.io) and self-learning
+│   ├── tools/             # Built-in tools, registry, polyglot tools
 │   ├── ui/                # Cybernetic Web Dashboard (HTML/CSS/JS)
 │   └── workflows/         # Pipeline, Blackboard, Coordinator, Tree
+├── skills/                # Bundled Agent Skills (SKILL.md)
+├── examples/              # LLM configs, polyglot tools, team files
 ├── tests/                 # Comprehensive unit & integration tests
 ├── README.md              # This guide for dummies
 └── requirements.txt       # Python dependencies

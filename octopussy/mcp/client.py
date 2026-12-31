@@ -1,317 +1,410 @@
 """
-Octopussy MCP 2.0 Client (Model Context Protocol 2026-07-28 Specification).
+Octopussy as an MCP client, protocol revision 2026-07-28 only.
 
-Features conforming to MCP 2.0 (July 2026+):
-- Protocol Version Negotiation: Declares protocolVersion "2026-07-28" and backwards-compatible negotiation.
-- Bi-directional Capability Negotiation: Declares client capabilities (roots, sampling, tools, resources, prompts).
-- Lifecycle Handshake: initialize request followed by initialized notification.
-- Multi-Transport Support:
-    1. HTTP/SSE and direct HTTP POST JSON-RPC.
-    2. Subprocess Standard I/O (stdio).
-- Streaming & Chunked Content: Supports multi-part content (text, image, resource, embedded tool artifacts).
-- Resource Subsystem: Full resources/list and resources/read support.
-- Prompt Template Subsystem: Full prompts/list and prompts/get support.
-- Bi-directional Sampling / Agent Delegation: Roots listing and server callback handling.
-- Structured Error Handling: JSON-RPC 2.0 standard codes (-32700 through -32603) and MCP 2.0 codes.
-- Dynamic Tool Registry Binding: Reflects remote tools directly into Octopussy's ToolRegistry.
+- stateless: no ``initialize`` handshake, no ``ping``, no session; every
+  request carries ``params._meta`` (protocol version, client capabilities,
+  client info); ``server/discover`` checks that the server speaks 2026-07-28;
+- transports: Streamable HTTP (JSON or SSE responses, ``MCP-Protocol-Version``,
+  ``Mcp-Method`` and ``Mcp-Name`` headers) and stdio (newline-delimited);
+- ``input_required`` results (multi round trip) are answered for
+  ``roots/list`` and, when callbacks are given, ``elicitation/create`` and
+  ``sampling/createMessage``; anything else is refused;
+- pagination over ``nextCursor`` for all list methods;
+- ``register_remote_tools`` imports remote tools with name, description and
+  full ``inputSchema`` into a ToolRegistry. Remote tools never shadow local
+  tools, their output counts as untrusted, their risk follows the annotations.
 """
 
-import os
 import json
 import logging
+import os
+import re
 import subprocess
+import threading
+import urllib.error
 import urllib.request
-import urllib.parse
-from typing import Dict, Any, List, Optional, Callable, Union
+from typing import Any, Callable, Dict, Iterator, List, Optional
+
+from octopussy.mcp import protocol as P
+from octopussy.mcp.protocol import MCPError
 from octopussy.tools.base import ToolDefinition
 from octopussy.tools.registry import ToolRegistry
 
 logger = logging.getLogger("octopussy.mcp.client")
 
-MCP_2026_PROTOCOL_VERSION = "2026-07-28"
-FALLBACK_PROTOCOL_VERSIONS = ["2026-07-28", "2024-11-05", "1.0.0"]
+MCP_2026_PROTOCOL_VERSION = P.PROTOCOL_VERSION  # backwards-compatible name
+MAX_INPUT_ROUNDS = 8
+MAX_PAGES = 50
+MAX_DESCRIPTION_CHARS = 2000
+_CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_TOOL_NAME = re.compile(r"^[A-Za-z0-9_\-\.]{1,128}$")
+
+ElicitHandler = Callable[[Dict[str, Any]], Dict[str, Any]]
+SamplingHandler = Callable[[Dict[str, Any]], Dict[str, Any]]
+
+
+def _clean_text(text: Any, limit: int = MAX_DESCRIPTION_CHARS) -> str:
+    """Remote descriptions are untrusted: strip control characters, cap length."""
+    s = _CTRL.sub("", str(text or ""))
+    return s if len(s) <= limit else s[:limit] + " [...]"
+
+
+def _iter_sse(stream) -> Iterator[Dict[str, Any]]:
+    """JSON payloads of the ``data:`` events of a text/event-stream body."""
+    data_lines: List[str] = []
+    for raw in stream:
+        line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+        if not line:
+            if data_lines:
+                try:
+                    yield json.loads("\n".join(data_lines))
+                except ValueError:
+                    logger.debug("ignoring non-JSON SSE event")
+                data_lines = []
+            continue
+        if line.startswith("data:"):
+            data_lines.append(line[5:].lstrip(" "))
+    if data_lines:
+        try:
+            yield json.loads("\n".join(data_lines))
+        except ValueError:
+            pass
+
 
 class MCPClient:
-    """
-    Client for Model Context Protocol (MCP 2.0, specification date 2026-07-28 or newer).
-    Supports stdio and HTTP/SSE transports, protocol version negotiation, capabilities handshake,
-    resources, prompts, and dynamic tool reflection.
-    """
+    """Client for MCP servers that speak revision 2026-07-28."""
 
     def __init__(
         self,
         endpoint_url: Optional[str] = None,
         auth_token: Optional[str] = None,
         command: Optional[List[str]] = None,
-        client_name: str = "Octopussy-Client",
-        client_version: str = "2.4.0",
+        client_name: str = "octopussy",
+        client_version: Optional[str] = None,
         roots: Optional[List[Dict[str, str]]] = None,
-        timeout: int = 30
+        timeout: int = 30,
+        env: Optional[Dict[str, str]] = None,
+        elicitation_handler: Optional[ElicitHandler] = None,
+        sampling_handler: Optional[SamplingHandler] = None,
+        server_name: Optional[str] = None,
     ):
+        if not endpoint_url and not command:
+            raise ValueError("MCPClient needs endpoint_url (Streamable HTTP) or command (stdio)")
+        if endpoint_url and not endpoint_url.lower().startswith(("http://", "https://")):
+            raise ValueError("endpoint_url must be an http(s) URL")
+        if client_version is None:
+            from octopussy import __version__ as client_version
         self.endpoint_url = endpoint_url
         self.auth_token = auth_token
-        self.command = command
+        self.command = list(command) if command else None
         self.client_name = client_name
         self.client_version = client_version
-        self.roots = roots or [{"uri": "file://workspace", "name": "Octopussy Workspace"}]
+        self.roots = roots if roots is not None else []
         self.timeout = timeout
-
+        self.env = dict(env or {})
+        self.elicitation_handler = elicitation_handler
+        self.sampling_handler = sampling_handler
+        self.server_name = server_name or (urlparse_host(endpoint_url) if endpoint_url else
+                                           os.path.basename(self.command[0]))
         self._proc: Optional[subprocess.Popen] = None
-        self._initialized: bool = False
-        self._server_protocol_version: str = MCP_2026_PROTOCOL_VERSION
-        self._server_capabilities: Dict[str, Any] = {}
-        self._server_info: Dict[str, Any] = {}
-        self._req_counter: int = 1
+        self._lock = threading.Lock()
+        self._req_counter = 0
+        self.discover_result: Optional[Dict[str, Any]] = None
 
+    # ------------------------------------------------------------------
     @property
     def protocol_version(self) -> str:
-        return self._server_protocol_version
+        return P.PROTOCOL_VERSION
 
     @property
     def server_capabilities(self) -> Dict[str, Any]:
-        return self._server_capabilities
+        return (self.discover_result or {}).get("capabilities", {})
 
     @property
     def server_info(self) -> Dict[str, Any]:
-        return self._server_info
+        return ((self.discover_result or {}).get("_meta") or {}).get(P.META_SERVER_INFO, {})
+
+    @property
+    def instructions(self) -> Optional[str]:
+        text = (self.discover_result or {}).get("instructions")
+        return _clean_text(text) if text else None
+
+    def client_capabilities(self) -> Dict[str, Any]:
+        caps: Dict[str, Any] = {"roots": {}}
+        if self.elicitation_handler:
+            caps["elicitation"] = {"form": {}}
+        if self.sampling_handler:
+            caps["sampling"] = {}
+        return caps
 
     def _next_id(self) -> int:
-        cur = self._req_counter
-        self._req_counter += 1
-        return cur
+        with self._lock:
+            self._req_counter += 1
+            return self._req_counter
 
-    # -------------------------------------------------------------------------
-    # Low-level Transport Handlers
-    # -------------------------------------------------------------------------
-
-    def _send_http_rpc(self, method: str, params: Optional[Dict[str, Any]] = None, req_id: Optional[int] = None) -> Dict[str, Any]:
-        if not self.endpoint_url:
-            raise ValueError("endpoint_url is required for HTTP transport")
-
-        effective_id = req_id if req_id is not None else self._next_id()
-        payload_dict = {
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params or {},
-            "id": effective_id
-        }
-        payload = json.dumps(payload_dict).encode("utf-8")
+    # ------------------------------------------------------------------
+    # Transports: one request in, one response (dict) out
+    # ------------------------------------------------------------------
+    def _post_http(self, body: Dict[str, Any]) -> Dict[str, Any]:
         headers = {
             "Content-Type": "application/json",
-            "X-MCP-Protocol-Version": self._server_protocol_version or MCP_2026_PROTOCOL_VERSION
+            "Accept": "application/json, text/event-stream",
+            **P.request_headers(body["method"], body["params"]),
         }
         if self.auth_token:
             headers["Authorization"] = f"Bearer {self.auth_token}"
+        req = urllib.request.Request(self.endpoint_url, data=json.dumps(body).encode("utf-8"),
+                                     headers=headers, method="POST")
+        try:
+            resp = urllib.request.urlopen(req, timeout=self.timeout)
+        except urllib.error.HTTPError as e:
+            # MCP errors come with 4xx status codes and a JSON-RPC body.
+            try:
+                return json.loads(e.read().decode("utf-8"))
+            except ValueError:
+                raise MCPError(P.INTERNAL_ERROR, f"HTTP {e.code} from MCP server") from None
+        with resp:
+            ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype == "text/event-stream":
+                for msg in _iter_sse(resp):
+                    if msg.get("id") == body["id"] and ("result" in msg or "error" in msg):
+                        return msg
+                raise MCPError(P.INTERNAL_ERROR, "SSE stream ended without a response")
+            raw = resp.read()
+            if not raw:
+                raise MCPError(P.INTERNAL_ERROR, f"empty HTTP response (status {resp.status})")
+            return json.loads(raw.decode("utf-8"))
 
-        req = urllib.request.Request(self.endpoint_url, data=payload, headers=headers)
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            raw = resp.read().decode("utf-8")
-            return json.loads(raw)
-
-    def _send_stdio_rpc(self, method: str, params: Optional[Dict[str, Any]] = None, req_id: Optional[int] = None) -> Dict[str, Any]:
-        if not self._proc and self.command:
+    def _ensure_proc(self) -> subprocess.Popen:
+        if self._proc is None or self._proc.poll() is not None:
+            env = {**os.environ, **self.env}
             self._proc = subprocess.Popen(
-                self.command,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True
+                self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, text=True, encoding="utf-8", env=env, bufsize=1,
             )
-        if not self._proc:
-            raise ValueError("stdio process not initialized and no command provided")
+        return self._proc
 
-        effective_id = req_id if req_id is not None else self._next_id()
-        req_line = json.dumps({
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params or {},
-            "id": effective_id
-        }) + "\n"
+    def _send_stdio(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock:
+            proc = self._ensure_proc()
+            proc.stdin.write(json.dumps(body, separators=(",", ":")) + "\n")
+            proc.stdin.flush()
+            while True:
+                line = proc.stdout.readline()
+                if not line:
+                    raise MCPError(P.INTERNAL_ERROR, "MCP stdio server closed its output")
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    logger.debug("ignoring non-JSON stdio line")
+                    continue
+                if isinstance(msg, dict) and msg.get("id") == body["id"]:
+                    return msg
+                # notifications (logging, progress) are skipped
 
-        self._proc.stdin.write(req_line)
-        self._proc.stdin.flush()
-        resp_line = self._proc.stdout.readline()
-        if not resp_line:
-            raise RuntimeError("MCP stdio process closed standard output unexpectedly")
-        return json.loads(resp_line)
+    def send_rpc(self, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Send one request with ``_meta`` and return the raw JSON-RPC response."""
+        params = dict(params or {})
+        meta = dict(params.get("_meta") or {})
+        meta.update(P.request_meta(self.client_name, self.client_version, self.client_capabilities()))
+        params["_meta"] = meta
+        body = {"jsonrpc": "2.0", "id": self._next_id(), "method": method, "params": params}
+        return self._post_http(body) if self.endpoint_url else self._send_stdio(body)
 
-    def send_rpc(self, method: str, params: Optional[Dict[str, Any]] = None, req_id: Optional[int] = None) -> Dict[str, Any]:
-        """Dispatches JSON-RPC 2.0 call over configured transport."""
-        if self.endpoint_url:
-            return self._send_http_rpc(method, params, req_id)
-        elif self.command or self._proc:
-            return self._send_stdio_rpc(method, params, req_id)
-        else:
-            raise ValueError("Neither endpoint_url nor command configured for MCPClient")
+    def request(self, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Send a request, answer ``input_required`` rounds, return the final result."""
+        params = dict(params or {})
+        for _ in range(MAX_INPUT_ROUNDS):
+            resp = self.send_rpc(method, params)
+            if "error" in resp:
+                err = resp["error"] or {}
+                raise MCPError(err.get("code", P.INTERNAL_ERROR), err.get("message", "error"), err.get("data"))
+            result = resp.get("result")
+            if not isinstance(result, dict):
+                raise MCPError(P.INTERNAL_ERROR, "response without result object")
+            rtype = result.get("resultType", "complete")
+            if rtype == "complete":
+                return result
+            if rtype != "input_required":
+                raise MCPError(P.INTERNAL_ERROR, f"unknown resultType '{rtype}'")
+            params = {k: v for k, v in params.items() if k not in ("inputResponses", "requestState")}
+            if result.get("inputRequests"):
+                params["inputResponses"] = {
+                    key: self._answer_input_request(req) for key, req in result["inputRequests"].items()
+                }
+            if result.get("requestState") is not None:
+                params["requestState"] = result["requestState"]
+        raise MCPError(P.INTERNAL_ERROR, f"server asked for input more than {MAX_INPUT_ROUNDS} times")
 
-    def send_notification(self, method: str, params: Optional[Dict[str, Any]] = None) -> None:
-        """Sends a JSON-RPC 2.0 notification (no 'id' field, no reply expected)."""
-        payload = {"jsonrpc": "2.0", "method": method, "params": params or {}}
-        if self.endpoint_url:
-            try:
-                headers = {"Content-Type": "application/json", "X-MCP-Protocol-Version": self._server_protocol_version}
-                if self.auth_token:
-                    headers["Authorization"] = f"Bearer {self.auth_token}"
-                req = urllib.request.Request(self.endpoint_url, data=json.dumps(payload).encode("utf-8"), headers=headers)
-                urllib.request.urlopen(req, timeout=self.timeout)
-            except Exception as e:
-                logger.debug(f"Notification send error (non-fatal): {e}")
-        elif self._proc:
-            try:
-                self._proc.stdin.write(json.dumps(payload) + "\n")
-                self._proc.stdin.flush()
-            except Exception as e:
-                logger.debug(f"Stdio notification send error: {e}")
+    def _answer_input_request(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        method = req.get("method")
+        if method == "roots/list":
+            return {"roots": list(self.roots)}
+        if method == "elicitation/create":
+            if self.elicitation_handler is None:
+                return {"action": "decline"}
+            return self.elicitation_handler(req.get("params") or {})
+        if method == "sampling/createMessage" and self.sampling_handler is not None:
+            return self.sampling_handler(req.get("params") or {})
+        raise MCPError(P.MISSING_REQUIRED_CLIENT_CAPABILITY, f"client does not support input request '{method}'")
 
-    # -------------------------------------------------------------------------
-    # MCP 2.0 Handshake & Protocol Lifecycle
-    # -------------------------------------------------------------------------
+    def _paginate(self, method: str, key: str) -> List[Dict[str, Any]]:
+        items: List[Dict[str, Any]] = []
+        cursor = None
+        for _ in range(MAX_PAGES):
+            result = self.request(method, {"cursor": cursor} if cursor else {})
+            items.extend(result.get(key) or [])
+            cursor = result.get("nextCursor")
+            if not cursor:
+                return items
+        logger.warning("%s: stopped after %d pages", method, MAX_PAGES)
+        return items
 
-    def initialize(self) -> Dict[str, Any]:
-        """
-        Executes MCP 2.0 (2026-07-28) Handshake:
-        1. Sends 'initialize' request with protocolVersion and clientCapabilities.
-        2. Receives serverCapabilities, negotiated protocolVersion, and serverInfo.
-        3. Sends 'notifications/initialized' acknowledgement.
-        """
-        client_capabilities = {
-            "roots": {"listChanged": True},
-            "sampling": {},
-            "tools": {"listChanged": True},
-            "resources": {"subscribe": True, "listChanged": True},
-            "prompts": {"listChanged": True}
-        }
-        init_params = {
-            "protocolVersion": MCP_2026_PROTOCOL_VERSION,
-            "capabilities": client_capabilities,
-            "clientInfo": {
-                "name": self.client_name,
-                "version": self.client_version
-            }
-        }
-
-        res = self.send_rpc("initialize", init_params)
-        if "error" in res:
-            raise RuntimeError(f"MCP 2.0 Initialize failed: {res['error']}")
-
-        result = res.get("result", {})
-        self._server_protocol_version = result.get("protocolVersion", MCP_2026_PROTOCOL_VERSION)
-        self._server_capabilities = result.get("capabilities", {})
-        self._server_info = result.get("serverInfo", {})
-
-        # Send notifications/initialized to conclude MCP 2.0 handshake
-        self.send_notification("notifications/initialized", {})
-        self._initialized = True
+    # ------------------------------------------------------------------
+    # MCP methods
+    # ------------------------------------------------------------------
+    def discover(self) -> Dict[str, Any]:
+        """``server/discover``; fails when the server does not support 2026-07-28."""
+        result = self.request("server/discover")
+        versions = result.get("supportedVersions") or []
+        if P.PROTOCOL_VERSION not in versions:
+            raise MCPError(P.UNSUPPORTED_PROTOCOL_VERSION,
+                           f"server supports {versions}, Octopussy only speaks {P.PROTOCOL_VERSION}",
+                           {"supported": versions, "requested": P.PROTOCOL_VERSION})
+        self.discover_result = result
         return result
 
-    def ping(self) -> str:
-        """Sends ping to verify MCP connection health."""
-        res = self.send_rpc("ping")
-        return res.get("result", "pong")
+    def connect(self) -> Dict[str, Any]:
+        """Alias for :meth:`discover` (there is no handshake in 2026-07-28)."""
+        return self.discover()
 
-    # -------------------------------------------------------------------------
-    # Tools Subsystem (MCP 2.0)
-    # -------------------------------------------------------------------------
+    def list_tools(self) -> List[Dict[str, Any]]:
+        return self._paginate("tools/list", "tools")
 
-    def list_tools(self, cursor: Optional[str] = None) -> List[Dict[str, Any]]:
-        """Queries available tools, supporting MCP 2.0 pagination."""
-        params = {}
-        if cursor:
-            params["cursor"] = cursor
-        res = self.send_rpc("tools/list", params, req_id=1)
-        return res.get("result", {}).get("tools", [])
+    def call_tool_result(self, tool_name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Full ``tools/call`` result (content, structuredContent, isError)."""
+        return self.request("tools/call", {"name": tool_name, "arguments": arguments or {}})
 
-    def call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> Any:
+    def call_tool(self, tool_name: str, arguments: Optional[Dict[str, Any]] = None) -> Any:
         """
-        Executes a remote MCP 2.0 tool.
-        Supports structured text, embedded image, and resource return objects.
+        Call a remote tool. Returns the text content (or structuredContent when
+        there is no text). A result with ``isError`` raises RuntimeError so the
+        harness reports it as a failed tool call.
         """
-        res = self.send_rpc("tools/call", {"name": tool_name, "arguments": arguments}, req_id=2)
-        if "error" in res:
-            raise RuntimeError(f"MCP Tool call error: {res['error']}")
+        result = self.call_tool_result(tool_name, arguments)
+        texts = [c.get("text", "") for c in result.get("content") or []
+                 if isinstance(c, dict) and c.get("type") == "text"]
+        others = [c for c in result.get("content") or [] if isinstance(c, dict) and c.get("type") != "text"]
+        text = "\n".join(texts)
+        if others:
+            text += ("\n" if text else "") + "\n".join(f"[{c.get('type')} content omitted]" for c in others)
+        if result.get("isError"):
+            raise RuntimeError(text or "remote tool reported an error")
+        if not text and "structuredContent" in result:
+            return result["structuredContent"]
+        return text
 
-        result_payload = res.get("result", {})
-        content = result_payload.get("content", [])
-        if isinstance(content, list) and len(content) > 0:
-            item = content[0]
-            if isinstance(item, dict) and "text" in item:
-                return item["text"]
-        return content
+    def list_resources(self) -> List[Dict[str, Any]]:
+        return self._paginate("resources/list", "resources")
 
-    # -------------------------------------------------------------------------
-    # Resources Subsystem (MCP 2.0 Addition)
-    # -------------------------------------------------------------------------
-
-    def list_resources(self, cursor: Optional[str] = None) -> List[Dict[str, Any]]:
-        """Queries readable resources provided by the MCP 2.0 server."""
-        params = {}
-        if cursor:
-            params["cursor"] = cursor
-        res = self.send_rpc("resources/list", params)
-        return res.get("result", {}).get("resources", [])
+    def list_resource_templates(self) -> List[Dict[str, Any]]:
+        return self._paginate("resources/templates/list", "resourceTemplates")
 
     def read_resource(self, uri: str) -> Dict[str, Any]:
-        """Reads contents of a resource by URI (e.g., file://, memo://, db://)."""
-        res = self.send_rpc("resources/read", {"uri": uri})
-        if "error" in res:
-            raise RuntimeError(f"MCP Resource read error: {res['error']}")
-        return res.get("result", {})
+        return self.request("resources/read", {"uri": uri})
 
-    # -------------------------------------------------------------------------
-    # Prompts Subsystem (MCP 2.0 Addition)
-    # -------------------------------------------------------------------------
-
-    def list_prompts(self, cursor: Optional[str] = None) -> List[Dict[str, Any]]:
-        """Lists server-defined prompt templates."""
-        params = {}
-        if cursor:
-            params["cursor"] = cursor
-        res = self.send_rpc("prompts/list", params)
-        return res.get("result", {}).get("prompts", [])
+    def list_prompts(self) -> List[Dict[str, Any]]:
+        return self._paginate("prompts/list", "prompts")
 
     def get_prompt(self, name: str, arguments: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-        """Renders an MCP 2.0 prompt template with supplied arguments."""
-        res = self.send_rpc("prompts/get", {"name": name, "arguments": arguments or {}})
-        if "error" in res:
-            raise RuntimeError(f"MCP Prompt get error: {res['error']}")
-        return res.get("result", {})
+        return self.request("prompts/get", {"name": name, "arguments": arguments or {}})
 
-    # -------------------------------------------------------------------------
-    # Dynamic Tool Registry Registration
-    # -------------------------------------------------------------------------
-
-    def register_remote_tools(self, registry: ToolRegistry) -> List[str]:
-        """
-        Dynamically imports remote MCP 2.0 tools into Octopussy's ToolRegistry.
-        Creates typed ToolDefinition wrappers that handle remote invocation.
-        """
-        tools_manifest = self.list_tools()
-        registered_names = []
-        for t in tools_manifest:
+    # ------------------------------------------------------------------
+    def tool_definitions(self, prefix: Optional[str] = None) -> List[ToolDefinition]:
+        """Remote tools as ToolDefinitions (name, description, inputSchema kept)."""
+        defs = []
+        for t in self.list_tools():
             name = t.get("name")
-            desc = t.get("description", "Remote MCP 2.0 Tool")
-            schema = t.get("inputSchema", {})
-            params = schema.get("properties", {})
+            if not isinstance(name, str) or not _TOOL_NAME.match(name):
+                logger.warning("MCP server %s: skipping tool with invalid name %r", self.server_name, name)
+                continue
+            schema = t.get("inputSchema")
+            if not isinstance(schema, dict) or schema.get("type") != "object":
+                schema = {"type": "object", "properties": {}}
+            ann = t.get("annotations") or {}
+            risk = "safe" if ann.get("readOnlyHint") else "dangerous" if ann.get("destructiveHint", False) else "moderate"
+            local = f"{prefix}{name}" if prefix else name
 
-            def make_invoker(t_name: str):
-                return lambda **kwargs: self.call_tool(t_name, kwargs)
+            def make_invoker(remote_name: str):
+                return lambda **kwargs: self.call_tool(remote_name, kwargs)
 
-            remote_tool = ToolDefinition(
-                name=name,
-                description=desc,
-                parameters=params,
-                func=make_invoker(name)
-            )
-            registry.register(remote_tool)
-            registered_names.append(name)
-        return registered_names
+            defs.append(ToolDefinition(
+                name=local,
+                description=_clean_text(t.get("description") or f"Tool '{name}' of MCP server {self.server_name}"),
+                parameters=schema,
+                func=make_invoker(name),
+                title=_clean_text(t.get("title"), 200) if t.get("title") else None,
+                risk=risk,
+                annotations={k: v for k, v in ann.items() if isinstance(v, (bool, str))},
+                output_schema=t.get("outputSchema") if isinstance(t.get("outputSchema"), dict) else None,
+                untrusted_output=True,
+                source=f"mcp:{self.server_name}",
+            ))
+        return defs
 
-    def close(self):
-        """Terminates stdio child process safely if active."""
+    def register_remote_tools(self, registry: ToolRegistry, prefix: Optional[str] = None,
+                              allow_override: bool = False) -> List[str]:
+        """
+        Import the server's tools into ``registry``. A remote tool never replaces
+        a local tool of the same name unless ``allow_override`` is set; use
+        ``prefix`` (e.g. ``"github__"``) to avoid clashes.
+        """
+        names = []
+        for t_def in self.tool_definitions(prefix):
+            if registry.get(t_def.name) is not None and not allow_override:
+                logger.warning("MCP tool '%s' of %s not imported: name already taken", t_def.name, self.server_name)
+                continue
+            registry.register(t_def)
+            names.append(t_def.name)
+        return names
+
+    def close(self) -> None:
         if self._proc:
             try:
+                if self._proc.stdin:
+                    self._proc.stdin.close()
                 self._proc.terminate()
                 self._proc.wait(timeout=2)
             except Exception:
-                pass
+                try:
+                    self._proc.kill()
+                except Exception:
+                    pass
             self._proc = None
+
+    def __enter__(self) -> "MCPClient":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+def urlparse_host(url: str) -> str:
+    from urllib.parse import urlparse
+    return urlparse(url).hostname or "remote"
+
+
+def client_from_config(server_cfg) -> MCPClient:
+    """Build a client from an ``MCPServerConfig``."""
+    token = os.getenv(server_cfg.auth_token_env) if getattr(server_cfg, "auth_token_env", None) else None
+    if server_cfg.transport == "http":
+        return MCPClient(endpoint_url=server_cfg.url, auth_token=token, timeout=server_cfg.timeout,
+                         server_name=server_cfg.name)
+    return MCPClient(command=server_cfg.command, env=server_cfg.env, timeout=server_cfg.timeout,
+                     server_name=server_cfg.name)
+
+
+__all__ = ["MCPClient", "MCPError", "client_from_config", "MCP_2026_PROTOCOL_VERSION"]

@@ -749,9 +749,9 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
                     "message": f"MCP 2.0 server '{srv_name}' integrated successfully.",
                     "server": {
                         "name": srv_name,
-                        "transport": srv_transport,
+                        "transport": new_srv.transport,
                         "url": srv_url,
-                        "protocol_version": srv_proto
+                        "protocol_version": new_srv.protocol_version
                     }
                 }).encode("utf-8"))
             except Exception as e:

@@ -33,22 +33,67 @@ class JevConfig:
     )
 
 
+# Octopussy 2.0 speaks exactly one MCP version.
+MCP_PROTOCOL_VERSION = "2026-07-28"
+MCP_TRANSPORTS = ("stdio", "http")
+
+
+def _mcp_transport(value: Optional[str]) -> str:
+    t = (value or "stdio").strip().lower()
+    if t in ("http_sse", "sse", "streamable_http", "streamable-http"):
+        logger.warning("MCP transport '%s' is mapped to 'http' (Streamable HTTP, MCP %s).", t, MCP_PROTOCOL_VERSION)
+        t = "http"
+    if t not in MCP_TRANSPORTS:
+        raise ValueError(f"Unknown MCP transport '{value}'. Use one of {MCP_TRANSPORTS}.")
+    return t
+
+
+def _mcp_version(value: Optional[str]) -> str:
+    if value and value != MCP_PROTOCOL_VERSION:
+        logger.warning("MCP protocol_version '%s' ignored: Octopussy only supports %s.", value, MCP_PROTOCOL_VERSION)
+    return MCP_PROTOCOL_VERSION
+
+
 @dataclass
 class MCPServerConfig:
     name: str
-    transport: str = "stdio"  # "stdio" or "http_sse"
+    transport: str = "stdio"  # "stdio" or "http" (Streamable HTTP)
     command: Optional[List[str]] = None
     url: Optional[str] = None
-    protocol_version: str = "2026-07-28"
+    protocol_version: str = MCP_PROTOCOL_VERSION
     env: Dict[str, str] = field(default_factory=dict)
     timeout: int = 30
+    auth_token_env: Optional[str] = None  # name of the env var holding the bearer token
+
+    def __post_init__(self):
+        self.transport = _mcp_transport(self.transport)
+        self.protocol_version = _mcp_version(self.protocol_version)
 
 
 @dataclass
 class MCPConfig:
     enabled: bool = True
-    protocol_version: str = "2026-07-28"
+    protocol_version: str = MCP_PROTOCOL_VERSION
     servers: List[MCPServerConfig] = field(default_factory=list)
+
+    def __post_init__(self):
+        self.protocol_version = _mcp_version(self.protocol_version)
+
+
+@dataclass
+class HarnessConfig:
+    """Guardrails are always on; these settings tune the tool policy."""
+    max_risk: str = "moderate"          # tools above need approval
+    deny_tools: List[str] = field(default_factory=list)
+    max_tool_calls: int = 25
+    max_output_chars: int = 20000
+
+
+@dataclass
+class LearningConfig:
+    enabled: bool = True
+    auto_approve: bool = False          # self-learned skills wait in quarantine
+    allow_scripts: bool = False
 
 
 @dataclass
@@ -56,8 +101,12 @@ class OctopussyConfig:
     llm: LLMConfig = field(default_factory=LLMConfig)
     jev: JevConfig = field(default_factory=JevConfig)
     mcp: MCPConfig = field(default_factory=MCPConfig)
+    harness: HarnessConfig = field(default_factory=HarnessConfig)
+    learning: LearningConfig = field(default_factory=LearningConfig)
     plugins_dir: str = "plugins"
     wiki_dir: str = "data/wiki"
+    tools_dirs: List[str] = field(default_factory=lambda: ["tools"])
+    skills_dirs: List[str] = field(default_factory=lambda: ["skills", "data/skills"])
     log_level: str = "INFO"
 
     @classmethod
@@ -137,14 +186,15 @@ class OctopussyConfig:
                 transport=s.get("transport", "stdio"),
                 command=s.get("command"),
                 url=s.get("url"),
-                protocol_version=s.get("protocol_version", "2026-07-28"),
+                protocol_version=s.get("protocol_version", MCP_PROTOCOL_VERSION),
                 env=s.get("env", {}),
-                timeout=s.get("timeout", 30)
+                timeout=s.get("timeout", 30),
+                auth_token_env=s.get("auth_token_env"),
             ))
 
         mcp_cfg = MCPConfig(
             enabled=mcp_data.get("enabled", True),
-            protocol_version=mcp_data.get("protocol_version", "2026-07-28"),
+            protocol_version=mcp_data.get("protocol_version", MCP_PROTOCOL_VERSION),
             servers=mcp_servers
         )
 
@@ -152,13 +202,30 @@ class OctopussyConfig:
         plugins_dir = data.get("plugins_dir", "plugins")
         wiki_dir = data.get("wiki_dir", "data/wiki")
         log_level = os.getenv("OCTO_LOG_LEVEL", data.get("log_level", "INFO")).upper()
+        h = data.get("harness", {})
+        harness_cfg = HarnessConfig(
+            max_risk=h.get("max_risk", "moderate"),
+            deny_tools=list(h.get("deny_tools", [])),
+            max_tool_calls=int(h.get("max_tool_calls", 25)),
+            max_output_chars=int(h.get("max_output_chars", 20000)),
+        )
+        lr = data.get("learning", {})
+        learning_cfg = LearningConfig(
+            enabled=bool(lr.get("enabled", True)),
+            auto_approve=bool(lr.get("auto_approve", False)),
+            allow_scripts=bool(lr.get("allow_scripts", False)),
+        )
 
         return cls(
             llm=llm_cfg,
             jev=jev_cfg,
             mcp=mcp_cfg,
+            harness=harness_cfg,
+            learning=learning_cfg,
             plugins_dir=plugins_dir,
             wiki_dir=wiki_dir,
+            tools_dirs=list(data.get("tools_dirs", ["tools"])),
+            skills_dirs=list(data.get("skills_dirs", ["skills", "data/skills"])),
             log_level=log_level
         )
 

@@ -65,7 +65,9 @@ class _HTMLTextExtractor(HTMLParser):
 
 @tool(
     name="shell",
-    description="Execute safe system commands in a controlled subshell environment. Returns stdout, stderr and exit code."
+    description="Execute safe system commands in a controlled subshell environment. Returns stdout, stderr and exit code.",
+    risk="dangerous",
+    params={"command": "Shell command line to run", "timeout_sec": "Timeout in seconds"},
 )
 def shell(command: str, timeout_sec: int = 15) -> str:
     """Execute shell command with strict timeout and return formatted output."""
@@ -95,7 +97,9 @@ def shell(command: str, timeout_sec: int = 15) -> str:
 
 @tool(
     name="file_read",
-    description="Read content from a UTF-8 encoded text file with optional line offset and line limit."
+    description="Read content from a UTF-8 encoded text file with optional line offset and line limit.",
+    params={"path": "Path of the file", "offset": "Number of lines to skip", "limit": "Maximum number of lines"},
+    untrusted_output=True,
 )
 def file_read(path: str, offset: int = 0, limit: Optional[int] = None) -> str:
     """Read a local file with slice bounds."""
@@ -115,7 +119,9 @@ def file_read(path: str, offset: int = 0, limit: Optional[int] = None) -> str:
 
 @tool(
     name="file_write",
-    description="Write or append content into a file at path. Creates parent directories if missing."
+    description="Write or append content into a file at path. Creates parent directories if missing.",
+    risk="dangerous",
+    params={"path": "Target file path", "content": "Text to write", "mode": "'w' overwrites, 'a' appends"},
 )
 def file_write(path: str, content: str, mode: str = "w") -> str:
     """Write text content to file ('w' for overwrite, 'a' for append)."""
@@ -134,7 +140,9 @@ def file_write(path: str, content: str, mode: str = "w") -> str:
 
 @tool(
     name="file_list",
-    description="List files and directories within a target directory path."
+    description="List files and directories within a target directory path.",
+    risk="safe",
+    params={"path": "Directory to list"},
 )
 def file_list(path: str = ".") -> str:
     """List directory contents with file metadata (size, type)."""
@@ -154,28 +162,56 @@ def file_list(path: str = ".") -> str:
 
 @tool(
     name="calculator",
-    description="Evaluate safe mathematical expressions. Supports math module constants and functions (sin, cos, sqrt, pi, etc.)."
+    description="Evaluate safe mathematical expressions. Supports math module constants and functions (sin, cos, sqrt, pi, etc.).",
+    risk="safe",
 )
 def calculator(expression: str) -> str:
-    """Perform safe mathematical calculation."""
-    allowed_names = {
-        k: v for k, v in math.__dict__.items() if not k.startswith("__")
-    }
-    allowed_names.update({"abs": abs, "round": round, "min": min, "max": max})
-    clean_expr = expression.strip()
-    # Reject dangerous builtins
-    if any(token in clean_expr for token in ["import", "__", "eval", "exec", "open", "os", "sys"]):
-        return "Error: Illegal math token detected."
+    """Perform safe mathematical calculation.
+
+    Args:
+        expression: Arithmetic expression, e.g. "sqrt(16) + 2**3"
+    """
+    import ast
+    import operator as op
+    funcs = {k: v for k, v in math.__dict__.items() if not k.startswith("_")}
+    funcs.update({"abs": abs, "round": round, "min": min, "max": max})
+    bin_ops = {ast.Add: op.add, ast.Sub: op.sub, ast.Mult: op.mul, ast.Div: op.truediv,
+               ast.FloorDiv: op.floordiv, ast.Mod: op.mod, ast.Pow: op.pow}
+    unary_ops = {ast.UAdd: op.pos, ast.USub: op.neg}
+
+    def ev(node):
+        # Only literals, names of math functions/constants, arithmetic and calls are allowed.
+        if isinstance(node, ast.Expression):
+            return ev(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in bin_ops:
+            left, right = ev(node.left), ev(node.right)
+            if isinstance(node.op, ast.Pow) and abs(right) > 1000:
+                raise ValueError("exponent too large")
+            return bin_ops[type(node.op)](left, right)
+        if isinstance(node, ast.UnaryOp) and type(node.op) in unary_ops:
+            return unary_ops[type(node.op)](ev(node.operand))
+        if isinstance(node, ast.Name) and node.id in funcs and not callable(funcs[node.id]):
+            return funcs[node.id]
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in funcs
+                and callable(funcs[node.func.id]) and not node.keywords):
+            return funcs[node.func.id](*[ev(a) for a in node.args])
+        raise ValueError(f"unsupported element '{type(node).__name__}'")
+
     try:
-        result = eval(clean_expr, {"__builtins__": {}}, allowed_names)
-        return str(result)
+        if len(expression) > 500:
+            return "Error: expression too long."
+        return str(ev(ast.parse(expression.strip(), mode="eval")))
     except Exception as e:
         return f"Error: {str(e)}"
 
 
 @tool(
     name="python_repl",
-    description="Execute Python 3 code in an isolated local execution scope and return stdout."
+    description="Execute Python 3 code in the agent process and return stdout. Not isolated: prefer code_sandbox.",
+    risk="dangerous",
+    params={"code": "Python source code"},
 )
 def python_repl(code: str) -> str:
     """Execute Python code snippet safely capturing stdout and returning printed output."""
@@ -199,7 +235,11 @@ def python_repl(code: str) -> str:
 
 @tool(
     name="http_request",
-    description="Perform HTTP GET/POST/PUT/DELETE requests with custom headers and JSON body."
+    description="Perform HTTP GET/POST/PUT/DELETE requests with custom headers and JSON body.",
+    risk="dangerous",
+    params={"url": "Target URL (http or https)", "method": "GET, POST, PUT or DELETE",
+            "headers": "Request headers", "data": "Request body", "timeout_sec": "Timeout in seconds"},
+    untrusted_output=True,
 )
 def http_request(
     url: str,
@@ -224,11 +264,14 @@ def http_request(
 
 @tool(
     name="json_processor",
-    description="Parse, format, filter, and extract keys from JSON strings or JSON arrays."
+    description="Parse, format, filter, and extract keys from JSON strings or JSON arrays.",
+    risk="safe",
+    params={"json_string": "JSON text", "query_key": "Dotted path, e.g. a.b.0",
+            "query_path": "Alias of query_key"},
 )
 def json_processor(json_string: str, query_key: Optional[str] = None, query_path: Optional[str] = None) -> str:
-    query_key = query_path or query_key
     """Process JSON string with optional key query or formatting."""
+    query_key = query_path or query_key
     try:
         parsed = json.loads(json_string)
         if query_key:
@@ -249,7 +292,9 @@ def json_processor(json_string: str, query_key: Optional[str] = None, query_path
 
 @tool(
     name="regex_search",
-    description="Perform regex search on input text and extract matched groups."
+    description="Perform regex search on input text and extract matched groups.",
+    risk="safe",
+    params={"pattern": "Python regular expression", "text": "Text to search"},
 )
 def regex_search(pattern: str, text: str) -> str:
     """Run regular expression search and return matches."""
@@ -264,7 +309,8 @@ def regex_search(pattern: str, text: str) -> str:
 
 @tool(
     name="system_self_diagnose",
-    description="Run the Octopussy Doctor autonomous self-diagnosis and auto-repair engine."
+    description="Run the Octopussy Doctor autonomous self-diagnosis and auto-repair engine.",
+    params={"auto_repair": "Apply automatic repairs (writes files)"},
 )
 def system_self_diagnose(auto_repair: bool = True) -> str:
     """Run full diagnostic checks and return structured diagnostic health report."""
@@ -274,7 +320,9 @@ def system_self_diagnose(auto_repair: bool = True) -> str:
 
 @tool(
     name="wiki_search",
-    description="Search Andrey Karpathy's LLM Wiki knowledge graph for articles and concept synthesis."
+    description="Search Andrey Karpathy's LLM Wiki knowledge graph for articles and concept synthesis.",
+    risk="safe",
+    params={"query": "Search words", "wiki_dir": "Wiki directory"},
 )
 def wiki_search(query: str, wiki_dir: str = "data/wiki") -> str:
     """Search the LLM Wiki graph."""
@@ -290,7 +338,8 @@ def wiki_search(query: str, wiki_dir: str = "data/wiki") -> str:
 
 @tool(
     name="wiki_write",
-    description="Synthesize or update a knowledge page in Andrey Karpathy's LLM Wiki and update index."
+    description="Synthesize or update a knowledge page in Andrey Karpathy's LLM Wiki and update index.",
+    params={"title": "Page title", "content": "Markdown content", "wiki_dir": "Wiki directory"},
 )
 def wiki_write(title: str, content: str, wiki_dir: str = "data/wiki") -> str:
     """Create or append to an LLM Wiki knowledge page."""
@@ -301,7 +350,9 @@ def wiki_write(title: str, content: str, wiki_dir: str = "data/wiki") -> str:
 
 @tool(
     name="web_search",
-    description="Perform a web query using simulated or public web search endpoints and return relevant summary snippets."
+    description="Perform a web query using simulated or public web search endpoints and return relevant summary snippets.",
+    params={"query": "Search query", "max_results": "Maximum number of results"},
+    untrusted_output=True,
 )
 def web_search(query: str, max_results: int = 5) -> str:
     """
@@ -335,7 +386,9 @@ def web_search(query: str, max_results: int = 5) -> str:
 
 @tool(
     name="web_fetch",
-    description="Fetch a remote web page, extract cleaned readable text, and strip HTML/script tags."
+    description="Fetch a remote web page, extract cleaned readable text, and strip HTML/script tags.",
+    params={"url": "Page URL", "timeout_sec": "Timeout in seconds"},
+    untrusted_output=True,
 )
 def web_fetch(url: str, timeout_sec: int = 10) -> str:
     """Fetch URL and extract clean, readable plain text from HTML."""
@@ -359,7 +412,9 @@ def web_fetch(url: str, timeout_sec: int = 10) -> str:
 
 @tool(
     name="create_agent",
-    description="Dynamically instantiate and register a specialized sub-agent with defined persona, system prompt, and tools."
+    description="Dynamically instantiate and register a specialized sub-agent with defined persona, system prompt, and tools.",
+    params={"name": "Agent name", "role": "Role of the agent", "description": "What the agent does",
+            "skills": "Tool names the agent may use"},
 )
 def create_agent(name: str, role: str, description: str, skills: Optional[List[str]] = None) -> str:
     """
@@ -390,7 +445,9 @@ def create_agent(name: str, role: str, description: str, skills: Optional[List[s
 
 @tool(
     name="csv_query",
-    description="Parse and query CSV data files, filtering rows matching a specific column value or returning summary stats."
+    description="Parse and query CSV data files, filtering rows matching a specific column value or returning summary stats.",
+    params={"file_path": "Path of the CSV file", "filter_col": "Column to filter on", "filter_val": "Value the column must equal (case-insensitive)", "limit": "Maximum number of rows"},
+    untrusted_output=True,
 )
 def csv_query(file_path: str, filter_col: Optional[str] = None, filter_val: Optional[str] = None, limit: int = 10) -> str:
     """Query a CSV file with filtering and header inspection."""
@@ -422,7 +479,9 @@ def csv_query(file_path: str, filter_col: Optional[str] = None, filter_val: Opti
 
 @tool(
     name="git_status",
-    description="Inspect git repository status, current branch, and changed files."
+    description="Inspect git repository status, current branch, and changed files.",
+    risk="safe",
+    params={"repo_dir": "Repository directory"},
 )
 def git_status(repo_dir: str = ".") -> str:
     """Execute git status in the specified directory."""
@@ -443,7 +502,8 @@ def git_status(repo_dir: str = ".") -> str:
 
 @tool(
     name="env_var",
-    description="Read or inspect non-sensitive environment variables safely."
+    description="Read or inspect non-sensitive environment variables safely. Values of secret-like names are masked.",
+    params={"var_name": "Name of the environment variable"},
 )
 def env_var(var_name: str) -> str:
     """Get the value of an environment variable, masking sensitive secrets."""
@@ -464,7 +524,9 @@ def env_var(var_name: str) -> str:
 
 @tool(
     name="code_sandbox",
-    description="Execute Python, JavaScript/Node, or Bash code in an isolated and bounded execution sandbox with configurable limits."
+    description="Execute Python, JavaScript/Node, or Bash code in a bounded subprocess (timeout, scrubbed environment). Not a container: treat as dangerous.",
+    risk="dangerous",
+    params={"code": "Source code to run", "language": "python, bash or node", "timeout_sec": "Timeout in seconds (1-30)"},
 )
 def code_sandbox(code: str, language: str = "python", timeout_sec: int = 10) -> str:
     """
@@ -547,7 +609,8 @@ def create_default_registry() -> ToolRegistry:
             name="shell_execute",
             func=shell_def.func,
             description=shell_def.description,
-            parameters=shell_def.parameters
+            parameters=shell_def.parameters,
+            risk="dangerous",
         ))
     registry.register(file_read)
     registry.register(file_write)

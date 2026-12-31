@@ -1,0 +1,15 @@
+{
+  "name": "prime_check",
+  "description": "Check whether an integer is prime and return its smallest divisor otherwise (C tool, compiled on first use).",
+  "risk": "safe",
+  "parameters": {
+    "type": "object",
+    "properties": {"n": {"type": "integer", "description": "Integer to test (0 .. 2^63-1)", "minimum": 0}},
+    "required": ["n"],
+    "additionalProperties": false
+  },
+  "command": ["./prime_check"],
+  "build": ["cc", "-O2", "-o", "prime_check", "main.c"],
+  "timeoutMs": 10000,
+  "requires": ["cc"]
+}

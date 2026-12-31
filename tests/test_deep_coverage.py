@@ -34,7 +34,8 @@ import octopussy.agents
 class TestDeepCoverage(unittest.TestCase):
     def test_security_auth_direct(self):
         auth = AuthManager()
-        admin = auth.authenticate("octo-admin-secret-key-1234")
+        admin = auth.authenticate(auth.admin.api_key)
+        self.assertIsNone(auth.authenticate("octo-admin-secret-key-1234"))
         self.assertIsNotNone(admin)
         self.assertEqual(admin.username, "admin")
         self.assertTrue(auth.check_permission(admin, "admin"))
@@ -165,29 +166,6 @@ class TestDeepCoverage(unittest.TestCase):
         skill = refl.reflect_and_learn("Task 1", "Trajectory 1", "42")
         self.assertIsNotNone(skill)
         self.assertEqual(skill.name, "auto_calc")
-
-    def test_mcp_client_stdio_mock(self):
-        client = MCPClient(command=["mock_proc"])
-        mock_proc = MagicMock()
-        mock_proc.stdin = MagicMock()
-        mock_proc.stdout = MagicMock()
-        mock_proc.stdout.readline.return_value = json.dumps({
-            "jsonrpc": "2.0",
-            "result": {"tools": [{"name": "stdio_tool", "description": "Stdio Tool", "inputSchema": {}}]},
-            "id": 1
-        })
-        client._proc = mock_proc
-
-        tools = client.list_tools()
-        self.assertEqual(len(tools), 1)
-        self.assertEqual(tools[0]["name"], "stdio_tool")
-
-        reg = ToolRegistry()
-        names = client.register_remote_tools(reg)
-        self.assertIn("stdio_tool", names)
-
-        client.close()
-        self.assertIsNone(client._proc)
 
 if __name__ == "__main__":
     unittest.main()

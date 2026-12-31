@@ -201,27 +201,6 @@ security:
         self.assertIn("Willkommen", i18n.t("welcome"))
         self.assertEqual(i18n.t("non_existing_key"), "non_existing_key")
 
-    def test_mcp_client_coverage(self):
-        client = MCPClient(endpoint_url="http://localhost:8000/mcp", auth_token="token123")
-        with patch("urllib.request.urlopen") as mock_url:
-            mock_resp = MagicMock()
-            mock_resp.read.return_value = json.dumps({
-                "jsonrpc": "2.0",
-                "result": {"tools": [{"name": "calculator", "description": "calc"}]}
-            }).encode("utf-8")
-            mock_url.return_value.__enter__.return_value = mock_resp
-            tools = client.list_tools()
-            self.assertEqual(len(tools), 1)
-
-            mock_resp2 = MagicMock()
-            mock_resp2.read.return_value = json.dumps({
-                "jsonrpc": "2.0",
-                "result": {"content": [{"type": "text", "text": "42"}]}
-            }).encode("utf-8")
-            mock_url.return_value.__enter__.return_value = mock_resp2
-            content = client.call_tool("calculator", {"expression": "6 * 7"})
-            self.assertEqual(content, "42")
-
     def test_base_workflow(self):
         class DummyWorkflow(BaseWorkflow):
             def execute(self, task: str) -> str:

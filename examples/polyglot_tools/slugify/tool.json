@@ -1,0 +1,17 @@
+{
+  "name": "slugify",
+  "description": "Turn a title into a URL slug, e.g. 'Hello, World (2026)!' -> 'hello-world-2026' (Node.js tool).",
+  "risk": "safe",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "title": {"type": "string", "description": "Title to convert"},
+      "maxLength": {"type": "integer", "description": "Maximum slug length", "default": 60}
+    },
+    "required": ["title"],
+    "additionalProperties": false
+  },
+  "command": ["node", "main.js"],
+  "timeoutMs": 10000,
+  "requires": ["node"]
+}

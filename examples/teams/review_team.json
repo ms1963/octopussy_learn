@@ -1,0 +1,10 @@
+{
+  "pattern": "review",
+  "writer": "wanda",
+  "reviewer": "rita",
+  "budget": {"max_rounds": 3, "max_seconds": 300},
+  "agents": [
+    {"name": "wanda", "role": "writer", "instructions": "Write a precise, well structured answer. Use tools only when needed.", "tools": ["wiki_search", "polyglot-examples__word_stats"]},
+    {"name": "rita", "role": "reviewer", "instructions": "Check facts, structure and security aspects. Answer APPROVED only if nothing needs to change.", "tools": ["wiki_search"]}
+  ]
+}
