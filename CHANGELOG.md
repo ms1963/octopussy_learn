@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.0.0] - 2026-12-31
+## [2.0.0] - 2027-01-01
 
 ### Changed
 - **MCP 2026-07-28 only:** client and server rewritten for the stateless revision (`server/discover`, `_meta`, `MCP-Protocol-Version`/`Mcp-Method` headers, `input_required`, pagination). `initialize`/`ping` and other revisions get refused; config value `http_sse` maps to `http`. Interop tested in both directions with the official Python SDK `mcp` 2.4.1 (stdio and HTTP).
@@ -20,11 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Multi-agent teams: supervisor, sequential, parallel, review, debate, blackboard, handoff (`octopussy/multiagent/`, `octopussy team`, `examples/teams/`).
 - CLI commands `agent`, `team`, `skills`, `tools new`, `tools --mcp`; `python -m octopussy.mcp`.
 - 53 new tests (`tests/test_v2_features.py`).
-
-### Added
 - GitHub Actions CI workflow: unit tests on Python 3.10–3.12, stdlib-only job (smoke test + full test suite without `requests`/`pyyaml`), Docker image build.
 
 ### Fixed
+- `octopussy help <topic>` ignored the topic and always printed the overview.
 - Two LLM provider tests (`test_llm_providers_coverage`, `test_llm_providers_comprehensive`) failed when `requests` was not installed; they now patch the HTTP client actually used by each provider module, so they pass with or without `requests`.
 
 ## [1.0.0] - 2026-12-06
