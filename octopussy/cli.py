@@ -49,8 +49,24 @@ def main(args: List[str] = None):
 
     # ui
     ui_p = subparsers.add_parser("ui", help="Start Octopussy Cybernetic Web UI")
-    ui_p.add_argument("--host", default="0.0.0.0", help="Binding host (default: 0.0.0.0)")
+    ui_p.add_argument("--host", default="127.0.0.1",
+                      help="Binding host (default: 127.0.0.1; 0.0.0.0 makes the console reachable from the network)")
     ui_p.add_argument("--port", type=int, default=8080, help="Port to listen on (default: 8080)")
+    ui_p.add_argument("--no-services", action="store_true",
+                      help="Do not start channel listeners and the inbound webhook with the console")
+
+    # Background services (scheduler, channel listener, inbound webhook) without the web console
+    subparsers.add_parser("serve", help="Run scheduler, Telegram/e-mail listeners and the inbound webhook in the foreground")
+
+    # Users and API keys of the web console
+    users_p = subparsers.add_parser("users", help="Manage web console users and API keys")
+    users_p.add_argument("action", choices=["list", "add", "rotate", "deactivate", "activate"])
+    users_p.add_argument("username", nargs="?", help="User name (add, rotate, deactivate, activate)")
+    users_p.add_argument("--role", default="user", choices=["user", "admin"], help="Role of a new user (default: user)")
+
+    # Token budgets
+    budget_p = subparsers.add_parser("budget", help="Show token usage and remaining budget")
+    budget_p.add_argument("user", nargs="?", help="Budget user (default: the CLI user cli:<login>)")
 
     # help / manual
     help_p = subparsers.add_parser("help", help="Show system documentation manual")
@@ -74,7 +90,10 @@ def main(args: List[str] = None):
     agent_p = subparsers.add_parser("agent", help="Run the guarded ReACT agent (tools, MCP, skills, self-learning)")
     agent_p.add_argument("--no-learn", action="store_true", help="Do not learn skills from this run")
     agent_p.add_argument("--allow", default=None, help="Comma-separated tool allow list")
-    agent_p.add_argument("--max-iterations", type=int, default=8)
+    agent_p.add_argument("--max-iterations", type=int, default=None,
+                         help="Iteration limit (default: workflows.max_iterations)")
+    agent_p.add_argument("--engine", choices=["react", "plan_execute"], default=None,
+                         help="Agent engine (default: workflows.default_engine)")
     agent_p.add_argument("task", nargs="+", help="Task description")
 
     # team: multi-agent run
@@ -159,12 +178,32 @@ def main(args: List[str] = None):
         print(get_platform_manual(args.topic))
     elif args.command == "ui":
         from octopussy.ui.server import run_server
+        services = None
+        if not args.no_services:
+            from octopussy.services import BackgroundServices
+            services = BackgroundServices(cfg)
+            for line in services.start():
+                print(f"[*] {line}", flush=True)
+            for err in services.errors:
+                print(f"[WARN] {err}", flush=True)
         print(f"\n=======================================================", flush=True)
         print(f"[*] Octopussy Web Console running at http://{args.host}:{args.port}", flush=True)
         print(f"[*] Open http://localhost:{args.port} in your browser", flush=True)
+        if cfg.security.require_login:
+            print(f"[*] Login required: API key from OCTOPUSSY_ADMIN_KEY or <data_dir>/auth/admin_key.txt", flush=True)
         print(f"[*] Press Ctrl+C to stop", flush=True)
         print(f"=======================================================\n", flush=True)
-        run_server(host=args.host, port=args.port)
+        try:
+            run_server(host=args.host, port=args.port)
+        finally:
+            if services is not None:
+                services.stop()
+    elif args.command == "serve":
+        return _cmd_serve(cfg)
+    elif args.command == "users":
+        return _cmd_users(args, cfg)
+    elif args.command == "budget":
+        return _cmd_budget(args, cfg)
     elif args.command == "run":
         full_task = " ".join(args.task)
         if cfg.jev.enabled:
@@ -235,19 +274,36 @@ def _print_activity(name):
     return listener
 
 
+def cli_user() -> str:
+    """Budget user of CLI runs: OCTOPUSSY_USER or cli:<login name>."""
+    import getpass
+    explicit = os.getenv("OCTOPUSSY_USER")
+    if explicit:
+        return explicit
+    try:
+        return f"cli:{getpass.getuser()}"
+    except Exception:
+        return "cli:unknown"
+
+
 def _cmd_agent(args, cfg) -> int:
     allowed = [t.strip() for t in args.allow.split(",") if t.strip()] if args.allow else None
     return _run_agent(cfg, " ".join(args.task), allowed=allowed, learning=not args.no_learn,
-                      max_iterations=args.max_iterations)
+                      max_iterations=args.max_iterations, engine=args.engine)
 
 
-def _run_agent(cfg, task, attachments=None, allowed=None, learning=True, max_iterations=8) -> int:
-    """Run the guarded ReACT agent with the real LLM, tools, MCP servers and skills."""
-    from octopussy.agents.react import ReACTAgent
+def _run_agent(cfg, task, attachments=None, allowed=None, learning=True, max_iterations=None,
+               engine=None) -> int:
+    """
+    Run the configured agent (workflows.default_engine, or `engine`) with the real LLM,
+    tools, MCP servers and skills. The CLI user is the local operator: role admin (console
+    approver for dangerous tools); tokens are booked on the budget of cli_user().
+    """
+    from octopussy.llm.budgeted import with_budget
     from octopussy.llm.factory import LLMNotConfiguredError
-    from octopussy.runtime import build_runtime, console_approver
+    from octopussy.runtime import build_runtime, console_approver, create_agent
     try:
-        llm = create_llm_provider(cfg)
+        llm = with_budget(create_llm_provider(cfg), cli_user(), cfg)
     except LLMNotConfiguredError as e:
         print(f"[!] {e}")
         return 2
@@ -256,8 +312,15 @@ def _run_agent(cfg, task, attachments=None, allowed=None, learning=True, max_ite
     try:
         for err in rt.errors:
             print(f"[WARN] {err}")
-        agent = ReACTAgent("Octopussy", llm, rt.registry, harness=rt.harness, allowed_tools=allowed,
-                           skills=rt.skills, learner=rt.learner, max_iterations=max_iterations)
+        try:
+            agent = create_agent(cfg, llm, rt, "Octopussy", engine=engine, max_iterations=max_iterations)
+        except ValueError as e:
+            print(f"[!] {e}")
+            return 2
+        if allowed is not None and hasattr(agent, "allowed_tools"):
+            agent.allowed_tools = allowed
+        if rt.learner is not None and hasattr(agent, "learner"):
+            agent.learner = rt.learner
         agent.add_listener(_print_activity("octopussy"))
         try:
             answer = agent.run(task, attachments=attachments)
@@ -278,15 +341,20 @@ def _cmd_team(args, cfg) -> int:
     from octopussy.multiagent import build_team, load_team_file
     from octopussy.llm.factory import LLMNotConfiguredError
     from octopussy.runtime import build_runtime, console_approver
+    from octopussy.llm.budgeted import with_budget
     try:
-        llm = create_llm_provider(cfg)
+        llm = with_budget(create_llm_provider(cfg), cli_user(), cfg)
     except LLMNotConfiguredError as e:
         print(f"[!] {e}")
         return 2
     rt = build_runtime(cfg, llm=llm, approver=console_approver(), learning=False)
     try:
-        team = build_team(load_team_file(args.file), llm, rt.registry, harness=rt.harness, skills=rt.skills,
-                          listener=lambda n, p, d: _print_activity(n)(p, d))
+        try:
+            team = build_team(load_team_file(args.file), llm, rt.registry, harness=rt.harness, skills=rt.skills,
+                              listener=lambda n, p, d: _print_activity(n)(p, d), defaults=cfg.workflows)
+        except ValueError as e:
+            print(f"[!] {e}")
+            return 2
         result = team.run(" ".join(args.task))
         print(f"\n=== {result.pattern} result (rounds: {result.rounds}"
               f"{', stopped by budget' if result.stopped_by_budget else ''}) ===\n{result.answer}\n")
@@ -298,7 +366,7 @@ def _cmd_team(args, cfg) -> int:
 
 
 def _cmd_skills(args, cfg) -> int:
-    from octopussy.runtime import LEARNED_SKILLS, build_skill_library
+    from octopussy.runtime import build_skill_library
     from octopussy.skills.agentskills import validate_skill_dir
     from octopussy.skills.learning import SkillLearner
     if args.action == "validate":
@@ -309,7 +377,7 @@ def _cmd_skills(args, cfg) -> int:
         print("[OK] valid Agent Skill" if not problems else "\n".join(f"[FAIL] {p}" for p in problems))
         return 0 if not problems else 1
     lib = build_skill_library(cfg)
-    learner = SkillLearner(llm=None, library=lib, learned_dir=LEARNED_SKILLS)
+    learner = SkillLearner(llm=None, library=lib, learned_dir=cfg.learned_skills_path())
     if args.action == "list":
         for name in lib.names():
             s = lib.get(name)
@@ -337,6 +405,83 @@ def _cmd_skills(args, cfg) -> int:
     res = learner.approve(args.target) if args.action == "approve" else learner.reject(args.target)
     print(f"[{res.status}] {res.name}: {res.reason or res.path}")
     return 0 if res.status in ("approved",) or (args.action == "reject" and res.path) else 1
+
+
+def _cmd_serve(cfg) -> int:
+    """Run the background services in the foreground until Ctrl+C."""
+    import time
+    from octopussy.services import BackgroundServices
+    services = BackgroundServices(cfg)
+    started = services.start()
+    for line in started:
+        print(f"[*] {line}", flush=True)
+    for err in services.errors:
+        print(f"[!] {err}", flush=True)
+    if not started:
+        print("[!] Nothing to run: enable scheduler, channels.telegram, channels.email, "
+              "channels.poll_adapters or channels.webhook in the configuration.")
+        return 2
+    print("[*] Octopussy services running. Press Ctrl+C to stop.", flush=True)
+    try:
+        while True:
+            time.sleep(1.0)
+    except KeyboardInterrupt:
+        print("\n[*] Stopping services...")
+    finally:
+        services.stop()
+    return 0
+
+
+def _cmd_users(args, cfg) -> int:
+    from octopussy.security.auth import AuthManager
+    auth = AuthManager(store_path=cfg.data_path("auth", "users.json"))
+    if auth.generated_admin_key_file:
+        print(f"[*] First start: admin API key written to {auth.generated_admin_key_file}")
+    if args.action == "list":
+        for u in auth.list_users():
+            print(f"- {u['username']} [{u['role']}] {'active' if u.get('active') else 'inactive'}")
+        return 0
+    if not args.username:
+        print(f"[!] usage: octopussy users {args.action} <username>")
+        return 2
+    try:
+        if args.action == "add":
+            user = auth.register(args.username, role=args.role)
+            print(f"[OK] User '{user.username}' ({user.role}) created. API key (shown once):\n{user.api_key}")
+        elif args.action == "rotate":
+            print(f"[OK] New API key for '{args.username}' (shown once):\n{auth.rotate_key(args.username)}")
+        elif args.action == "deactivate":
+            if not auth.deactivate(args.username):
+                print(f"[!] unknown user '{args.username}'")
+                return 1
+            print(f"[OK] User '{args.username}' deactivated.")
+        else:
+            if not auth.activate(args.username):
+                print(f"[!] unknown user '{args.username}'")
+                return 1
+            print(f"[OK] User '{args.username}' activated.")
+    except KeyError:
+        print(f"[!] unknown user '{args.username}'")
+        return 1
+    except ValueError as e:
+        print(f"[!] {e}")
+        return 1
+    return 0
+
+
+def _cmd_budget(args, cfg) -> int:
+    from octopussy.llm.budgeted import get_budget_manager
+    sec = cfg.security
+    mgr = get_budget_manager(cfg)
+    user = args.user or cli_user()
+    remaining = mgr.remaining(user)
+    print(f"=== Token budget ({sec.budget_period}) ===")
+    print(f"Per-user budget : {sec.per_user_token_budget or 'unlimited'}")
+    print(f"Global budget   : {sec.global_token_budget or 'unlimited'}")
+    print(f"User {user}: used {mgr.get_user_usage(user)}, remaining "
+          f"{'unlimited' if remaining is None else remaining}")
+    print(f"All users       : used {mgr.get_global_usage()}")
+    return 0
 
 
 if __name__ == "__main__":
