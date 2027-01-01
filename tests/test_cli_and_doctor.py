@@ -17,7 +17,10 @@ class TestCLIAndDoctor(unittest.TestCase):
     def test_self_diagnosis_engine(self):
         rep = SelfDiagnosisEngine.diagnose_and_repair(auto_repair=True)
         self.assertIn("overall_status", rep)
-        self.assertIn(rep["overall_status"], ("HEALTHY", "REPAIRED"))
+        # Without a reachable LLM the report must say so (no simulated "pong").
+        self.assertIn(rep["overall_status"], ("HEALTHY", "REPAIRED", "DEGRADED"))
+        llm_rows = [d for d in rep["diagnostics"] if d["component"] == "llm_provider"]
+        self.assertEqual(len(llm_rows), 1)
         self.assertGreaterEqual(len(rep["diagnostics"]), 4)
 
     def test_help_manual(self):
@@ -80,29 +83,32 @@ class TestCLIAndDoctor(unittest.TestCase):
             self.assertIn("calculator", out)
             self.assertIn("wiki_search", out)
 
-            # Test run calc
+            # `run` goes through the real agent path; the LLM is a test double here.
+            from unittest import mock
+            from tests.support.mock_llm import ScriptedLLM
+            llm = ScriptedLLM(['Thought: calculate\nAction: {"tool": "calculator", "arguments": {"expression": "50 * 2"}}',
+                               "Thought: done\nFinal Answer: The result is 100"])
             stdout_buf2 = io.StringIO()
             sys.argv = ["octopussy", "run", "calc", "50", "*", "2"]
-            with contextlib.redirect_stdout(stdout_buf2):
-                main()
+            with mock.patch("octopussy.cli.create_llm_provider", return_value=llm), \
+                    contextlib.redirect_stdout(stdout_buf2):
+                rc = main()
             out2 = stdout_buf2.getvalue()
-            self.assertIn("100", out2)
+            self.assertEqual(rc, 0)
+            self.assertIn("calculator", out2)
+            self.assertIn("The result is 100", out2)
+            observation = llm.calls[1][-1].content
+            self.assertIn("100", observation)
 
-            # Test run wiki write
+            # Without any LLM the command fails clearly instead of simulating an answer.
+            from octopussy.llm.factory import LLMNotConfiguredError
             stdout_buf3 = io.StringIO()
-            sys.argv = ["octopussy", "run", "wiki", "write", "ArchitecturePattern", "Multi-agent blackboard"]
-            with contextlib.redirect_stdout(stdout_buf3):
-                main()
-            out3 = stdout_buf3.getvalue()
-            self.assertIn("Wiki Write", out3)
-
-            # Test run wiki search
-            stdout_buf4 = io.StringIO()
-            sys.argv = ["octopussy", "run", "wiki", "search", "ArchitecturePattern"]
-            with contextlib.redirect_stdout(stdout_buf4):
-                main()
-            out4 = stdout_buf4.getvalue()
-            self.assertIn("ArchitecturePattern", out4)
+            sys.argv = ["octopussy", "run", "hello"]
+            with mock.patch("octopussy.cli.create_llm_provider", side_effect=LLMNotConfiguredError("no provider")), \
+                    contextlib.redirect_stdout(stdout_buf3):
+                rc = main()
+            self.assertEqual(rc, 2)
+            self.assertIn("no provider", stdout_buf3.getvalue())
 
             # Test default help fallback
             stdout_buf5 = io.StringIO()

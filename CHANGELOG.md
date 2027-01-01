@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — real systems only
+- **No simulator:** `octopussy/llm/local_sim.py` and the offline fallback provider are removed; `octopussy/llm/mock.py` moved to `tests/support/mock_llm.py` (tests only). Without a reachable LLM, `run`/`agent`/`team` exit with code 2 and the web UI answers HTTP 503 with a clear error (`LLMNotConfiguredError`).
+- **Provider status** (`check_provider_status`) probes the real endpoints and reports `ACTIVE`, `FALLBACK ACTIVE`, `OFFLINE` or `NOT CONFIGURED`. `OPENROUTER_API_KEY` is only used for provider `openrouter`; no implicit `OPENAI_API_KEY`. Azure adds `api-version`; AWS Bedrock uses the OpenAI-compatible endpoint; Anthropic streams real SSE.
+- **Web UI `/api/execute`** runs the guarded ReACT agent with the shared runtime (built-in, polyglot and MCP tools, skills, harness); disabled tools are denied by the tool policy. Keyword shortcuts and canned answers are gone.
+- **MCP in the web UI:** `POST /api/mcp/servers` really connects the server (`server/discover`, `tools/list`) and imports its tools as `<name>__<tool>`; failures return HTTP 502 and the server is not added.
+- **Channels:** real Telegram Bot API, SMTP/IMAP e-mail and HMAC-signed webhooks (`OCTO_WEBHOOK_URL`, `OCTO_WEBHOOK_SECRET`); unconfigured channels refuse to send (`ChannelError`/`ValueError`) instead of reporting success.
+- **Jev** is the Jev decision model `typesafe/jev-1.16` over the OpenRouter Decisions API; used only as a routing hint, fails closed on refusal or error.
+- **Tools and agents:** `web_search` uses SearXNG or DuckDuckGo and raises on errors; speech uses local engines (espeak-ng/espeak/pico2wave, whisper/faster-whisper, `OCTO_STT_COMMAND`) or raises `SpeechUnavailableError`; `LLMAsAJudge` fails closed; reflection returns nothing for unusable answers; `PlanAndExecuteAgent` executes steps with the guarded ReACT agent; the scheduler marks unknown actions as failed; `wiki_index` really rebuilds `INDEX.md`; the blackboard workflow no longer invents a final solution.
+- **Sessions** of the web UI are persisted in `OCTO_SESSIONS_DIR` (default `data/sessions`), without API keys.
+
+### Added
+- `tests/test_real_only.py`: guards for the rules above (webhook with signature, MCP connect over stdio, fail-closed judge, session persistence, no simulator modules).
+
 ## [2.0.0] - 2027-01-01
 
 ### Changed

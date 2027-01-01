@@ -44,7 +44,7 @@
 Octopussy is an enterprise-grade autonomous agentic runtime engineered upon time-tested principles from **Pattern-Oriented Software Architecture (POSA)** volumes 1 through 5, augmented with the classic Gang of Four (GoF) structural and behavioral patterns. Unlike toy frameworks that depend on monolithic black-box libraries, Octopussy is designed with zero external third-party dependencies required for baseline operation. It includes in-tree, hardened implementations of HTTP clients, YAML parsers, JSON-RPC engines, circuit breakers, rate limiters, sagas, and memory banks.
 
 The platform embraces a hybrid **System-1 (Fast Reflex) and System-2 (Slow Deliberation)** cognitive architecture:
-- **System-1 (Jev Reflex Engine):** Developed around Michael Stal's calibrated decision formulations, this sub-millisecond fast path ($<0.15\,\text{ms}$) classifies queries and executes cached, deterministic, or algorithmic tools immediately without invoking costly GPU inference.
+- **System-1 (Jev):** The Jev decision model (`typesafe/jev-1.16`) answers a calibrated choice question over the OpenRouter Decisions API (`POST {base_url}/decisions`). Octopussy uses the answer only as a routing hint; refusals and errors fail closed (no hint). Needs `OCTO_JEV_API_KEY` or `OPENROUTER_API_KEY`.
 - **System-2 (Agent Deliberation Runtime):** When confidence is low or tasks require multi-step decomposition, Octopussy activates ReACT, Plan-and-Execute, Coordinator-Worker, Blackboard, or Tree-of-Thought reasoning workflows backed by Large Language Models.
 
 ---
@@ -255,18 +255,9 @@ The file `octopussy.json` in the root folder controls every subsystem. Below is 
 }
 ```
 
-- **`enabled`** *(boolean, default: `true`)*:  
-  Activates or deactivates the Jev reflex engine entirely.
-- **`mode`** *(string, default: `"system1"`)*:  
-  - `"system1"`: Normal operation. Requests with high confidence bypass the LLM and execute instantly.
-  - `"bypass"`: Forces all requests to go through the slow, deep System-2 LLM agent loop.
-- **`confidence_threshold`** *(float, default: `0.85`)*:  
-  Confidence score ($0.0$ to $1.0$) required for Jev to execute a tool directly. If confidence is below $0.85$, Octopussy hands the task over to the full ReACT agent deliberation loop.
-- **`temperature_scaling`** *(float, default: `1.2`)*:  
-  Applies Platt scaling / temperature calibration to raw model logits to prevent overconfidence:
-  $$\hat{P}(Y=y \mid X=x) = \frac{e^{z_y / T}}{\sum_j e^{z_j / T}}$$
-- **`fast_path_intents`** *(list of strings)*:  
-  User intent categories allowed to trigger immediate reflex execution (e.g. basic math calculations, system diagnostics, checking wiki articles, or viewing manuals).
+- **`enabled`** *(boolean)*: ask Jev for a routing hint before each web UI task.
+- **`base_url`**, **`model`**, **`api_key_env`**, **`timeout`** *(defaults `https://openrouter.ai/api/v1`, `typesafe/jev-1.16`, `OPENROUTER_API_KEY`, `10.0`; env `OCTO_JEV_BASE_URL`, `OCTO_JEV_MODEL`, `OCTO_JEV_TIMEOUT`, key also `OCTO_JEV_API_KEY`)*: the Decisions API endpoint.
+- **`mode`**, **`confidence_threshold`**, **`temperature_scaling`**, **`calibration_window`**, **`fast_path_intents`**: kept for compatibility. Jev never executes a tool or answers in place of the agent; the ReACT agent always runs. The confidence comes from the Jev model itself.
 
 ---
 
@@ -412,7 +403,7 @@ Located in the top toolbar of the Interactive Console:
 ### 5.2 Jev Reflex Tri-State Controller
 
 Clicking the **Jev Reflex Engine** card in the left sidebar cycles through three operational states:
-1. **`ENABLED` (Glowing Cyan):** Full hybrid operation. Simple questions and calculations resolve in $<0.15\,\text{ms}$.
+1. **`ENABLED` (Glowing Cyan):** Jev gives a routing hint (network call); the ReACT agent then runs the task.
 2. **`BYPASS` (Warm Amber):** Overrides the fast path. Useful when testing how the LLM reasons through simple problems from scratch.
 3. **`UNAVAILABLE` (Rose Red):** Completely disconnects the Jev engine.
 
@@ -898,7 +889,7 @@ octopussy/
 ├── help/           # Built-in Documentation & System Manuals
 ├── i18n/           # Multi-language Locale Strings
 ├── jev/            # Michael Stal's Jev System-1 Calibrated Decision Engine
-├── llm/            # Abstract LLM Providers, Failover Manager, & Mock Simulators
+├── llm/            # Real LLM providers (OpenAI-compatible, Anthropic, Ollama, OpenRouter) and failover
 ├── mcp/            # Model Context Protocol (MCP) JSON-RPC 2.0 Engine
 ├── memory/         # Karpathy LLM Wiki, Session Stores, & Working Scratchpads
 ├── multimodal/     # Audio STT/TTS & Vision Attachment Handlers
@@ -977,7 +968,7 @@ If Octopussy behaves unexpectedly, follow these four diagnostic triage steps:
 3. **Check the Web UI Status Bar:**
    - `● ACTIVE (Emerald)`: Connected to real LLM provider.
    - `● FALLBACK ACTIVE (Amber)`: Primary failed; currently running on local fallback.
-   - `● SIMULATED (MOCK) (Rose)`: Network disconnected or API key missing; running in safe local simulation mode.
+   - `● OFFLINE` / `● NOT CONFIGURED` (Rose): no provider reachable or none configured; tasks fail with a clear error (no simulation).
 
 4. **Review Log Traces:**
    Launch Octopussy with debug logging enabled:
@@ -1015,7 +1006,7 @@ Octopussy v1.1.0 introduces a dedicated policy panel for fine-grained tool autho
 Octopussy features first-class Internet retrieval:
 - **`web_search`**: Searches live web endpoints via DuckDuckGo HTML Lite and public gateways.
 - **`web_fetch`**: Fetches URLs over HTTP/HTTPS, extracting clean text from HTML while stripping markup and scripts.
-- **Agent Intelligence**: The local synthesis provider and agent planning loops automatically recognize internet browsing and search requests.
+- **Search backends**: SearXNG when `OCTO_SEARXNG_URL` is set, otherwise DuckDuckGo HTML. Network errors are reported to the agent as errors.
 
 ### 13.3 Hands-Free Voice Subsystem Fixes
 - **Continuous Speech Buffer**: Speech input is now buffered in `voiceSpeechBuffer`, ensuring live spoken text stays visible in the `#task-input` box without vanishing.

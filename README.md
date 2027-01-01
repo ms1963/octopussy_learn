@@ -18,7 +18,7 @@ I developed Octopussy to have a **basic Agentic AI platform in Python for teachi
 ## 1. What is Octopussy?
 
 Think of **Octopussy** as an operating system for intelligent AI agents:
-- **Instant Reflexes (Jev System-1):** Makes routing and tool decisions in less than 1 millisecond without waiting for slow AI models.
+- **Jev System-1 hints:** Optional routing hint from the Jev decision model (`typesafe/jev-1.16`, OpenRouter Decisions API). Jev only gives a hint with a calibrated confidence; the ReACT agent always does the work.
 - **Karpathy LLM Wiki:** An organized markdown knowledge base that stores and interlinks everything the agents learn.
 - **Model Context Protocol (MCP), revision 2026-07-28 only:** Connects to external tools and exposes its own tools. Older revisions (with the `initialize` handshake) are refused.
 - **Polyglot Tools:** Build tools in Python, Node.js, Bash, C or any other language with a `tool.json` file.
@@ -36,7 +36,16 @@ You only need:
 - **Python 3.10, 3.11, or 3.12**
 - A standard terminal or command prompt (Windows, macOS, or Linux).
 
-*(No mandatory external database or complex services are required to run locally out of the box!)*
+*(No database is required.)* Octopussy needs a **real LLM**: a local one (Ollama, vLLM, LM Studio or any OpenAI-compatible server) or a cloud provider (OpenRouter, OpenAI, Anthropic, Azure OpenAI, AWS Bedrock).
+
+### Real systems only
+Octopussy contains no simulator, no mock provider and no canned answers outside the tests:
+- Without a reachable LLM, `run`, `agent`, `team` and the web UI stop with a clear error (exit code 2, HTTP 503). There is no silent offline substitute.
+- The web UI runs every task through the guarded ReACT agent with the real tool registry, MCP servers, skills and harness.
+- MCP servers added in the web UI are started/contacted and their tools imported; if that fails, the server is not added (HTTP 502).
+- Channels send for real: Telegram Bot API, SMTP/IMAP e-mail, signed HTTP webhooks. An unconfigured channel refuses to send.
+- `web_search` queries SearXNG (`OCTO_SEARXNG_URL`) or DuckDuckGo; speech uses local engines (espeak-ng/espeak/pico2wave, whisper/faster-whisper or `OCTO_STT_COMMAND`). Missing engines or network give an error, never invented output.
+- Test doubles (`tests/support/mock_llm.py`) exist only for the unit tests.
 
 ---
 
@@ -167,14 +176,19 @@ python3 -m unittest discover -s tests -p "test_*.py"
 
 ## 5. Configuration (Optional)
 
-Octopussy works out-of-the-box with sensible defaults. If you want to connect real cloud LLMs or channels, you can set standard environment variables:
+Octopussy reads these environment variables (an LLM is required; channels are optional):
 
 | Setting | Environment Variable | Default | Purpose |
 |---|---|---|---|
 | **Data Directory** | `OCTOPUSSY_DATA_DIR` | `./data` | Where Wiki and Memory files are saved |
 | **OpenRouter Key** | `OPENROUTER_API_KEY` | *(empty)* | For OpenRouter cloud LLM models |
 | **Ollama URL** | `OLLAMA_BASE_URL` | `http://localhost:11434` | For local Ollama models |
+| **LLM provider / model** | `OCTO_LLM_PROVIDER`, `OCTO_LLM_MODEL`, `OCTO_LLM_API_KEY` | `openrouter`, `gpt-4o-mini` | Primary LLM (`OPENROUTER_API_KEY` is used only for provider `openrouter`) |
 | **Telegram Bot** | `TELEGRAM_BOT_TOKEN` | *(empty)* | For Telegram chat integration |
+| **E-mail** | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `IMAP_HOST` | *(empty)* | Real SMTP/IMAP channel |
+| **Webhook** | `OCTO_WEBHOOK_URL`, `OCTO_WEBHOOK_SECRET` | *(empty)* | HTTP POST channel, HMAC-SHA256 signed with the secret |
+| **Jev** | `OCTO_JEV_API_KEY` (or `OPENROUTER_API_KEY`), `OCTO_JEV_MODEL` | `typesafe/jev-1.16` | Optional routing hint via OpenRouter Decisions API |
+| **Sessions** | `OCTO_SESSIONS_DIR` | `data/sessions` | Web UI sessions are stored here (without API keys) |
 | **UI Port** | `OCTOPUSSY_PORT` | `8080` | Default web port |
 
 ---

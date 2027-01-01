@@ -51,30 +51,14 @@ class AutonomousSchedulerPatterns:
         def _handler(payload):
             if custom_action:
                 return custom_action(payload)
-            from octopussy.llm.factory import create_llm_provider
-            from octopussy.llm.base import Message
-            from octopussy.tools.builtin import create_default_registry
-
-            reg = create_default_registry()
-            # Perform search if wiki/web tool is available
+            from octopussy.runtime import run_agent_task
             search_query = payload.get("topic", topic)
-            tool_res = ""
-            if reg.has("wiki_search"):
-                tool_res = reg.execute("wiki_search", query=search_query)
-
-            llm = create_llm_provider()
-            prompt = (
-                f"You are the Octopussy Autonomous Research Agent. "
-                f"Topic: {search_query}. "
-                f"Format: {payload.get('format', newsletter_format)}. "
-                f"Local context: {tool_res}. "
-                f"Synthesize the latest developments into a concise, punchy executive newsletter with key takeaways."
-            )
-            resp = llm.generate([
-                Message(role="system", content="You are a professional automated tech curator."),
-                Message(role="user", content=prompt)
-            ])
-            return resp.content
+            return run_agent_task(
+                f"Research the latest developments on: {search_query}. Use the available tools "
+                f"(web_search, web_fetch, wiki_search, MCP tools) to collect current sources, then write "
+                f"a concise newsletter with key takeaways and source links. "
+                f"Format: {payload.get('format', newsletter_format)}.",
+                instructions="You are a professional automated tech curator. Only report facts found with tools.")
 
         sched.register_handler(action_type, _handler)
 
@@ -124,10 +108,10 @@ class AutonomousSchedulerPatterns:
             # Dispatch via email channel gateway adapter if active
             gateway = ChannelGateway.get_instance()
             dispatch_res = gateway.send_message(
-                channel="email",
-                recipient=payload.get("recipient"),
-                content=mail_body,
-                metadata={"subject": payload.get("subject")}
+                "email",
+                payload.get("recipient"),
+                mail_body,
+                subject=payload.get("subject")
             )
             return {
                 "recipient": payload.get("recipient"),
@@ -181,9 +165,9 @@ class AutonomousSchedulerPatterns:
             from octopussy.channels.gateway import ChannelGateway
             gateway = ChannelGateway.get_instance()
             alert_res = gateway.send_message(
-                channel="telegram",
-                recipient=payload.get("chat_id", telegram_chat_id),
-                content=telegram_msg
+                "telegram",
+                payload.get("chat_id", telegram_chat_id),
+                telegram_msg
             )
             return {
                 "event": "mail_arrived",

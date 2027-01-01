@@ -55,17 +55,42 @@ class TestUIResilience(unittest.TestCase):
         self.assertLess(dt, 2.0, "check_provider_status took too long")
         self.assertIn("provider", st)
 
-    def test_karpathy_wiki_execution(self):
+    def _post_execute(self, payload):
         req = urllib.request.Request(
             f"http://127.0.0.1:{self.port}/api/execute",
-            data=json.dumps({"task": "wiki search index"}).encode("utf-8"),
+            data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST"
         )
-        with urllib.request.urlopen(req, timeout=5) as r:
-            self.assertEqual(r.status, 200)
-            data = json.loads(r.read().decode("utf-8"))
-            self.assertIn("output", data)
+        return urllib.request.urlopen(req, timeout=10)
+
+    def test_karpathy_wiki_execution(self):
+        # The agent really calls the wiki_search tool; only the LLM is a test double.
+        from unittest import mock
+        from tests.support.mock_llm import ScriptedLLM
+        llm = ScriptedLLM(['Thought: search the wiki\nAction: {"tool": "wiki_search", "arguments": {"query": "index"}}',
+                           "Thought: done\nFinal Answer: wiki searched"])
+        with mock.patch("octopussy.memory.session.Session.get_llm_provider", return_value=llm):
+            with self._post_execute({"task": "wiki search index", "session_id": "ui_res_wiki"}) as r:
+                self.assertEqual(r.status, 200)
+                data = json.loads(r.read().decode("utf-8"))
+        self.assertEqual(data["output"], "wiki searched")
+        self.assertTrue(any(s["phase"] == "ACTING" and "wiki_search" in s["detail"] for s in data["steps"]),
+                        data["steps"])
+        self.assertIn("<tool_output", llm.calls[1][-1].content)
+
+    def test_execute_without_llm_reports_error(self):
+        import urllib.error
+        from unittest import mock
+        from octopussy.llm.factory import LLMNotConfiguredError
+        with mock.patch("octopussy.memory.session.Session.get_llm_provider",
+                        side_effect=LLMNotConfiguredError("no LLM provider configured")):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self._post_execute({"task": "hello", "session_id": "ui_res_nollm"})
+        self.assertEqual(ctx.exception.code, 503)
+        data = json.loads(ctx.exception.read().decode("utf-8"))
+        self.assertIn("no LLM provider configured", data["error"])
+        self.assertEqual(data["output"], "")
 
 if __name__ == "__main__":
     unittest.main()

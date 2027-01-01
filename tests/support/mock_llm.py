@@ -31,3 +31,30 @@ class MockLLMProvider(BaseLLMProvider):
         resp = self.generate(messages, **kwargs)
         for token in resp.content.split(" "):
             yield token + " "
+
+
+class ScriptedLLM(BaseLLMProvider):
+    """Test double that replays fixed replies in order (ReACT actions, final answers)."""
+
+    def __init__(self, replies: List[str], model_name: str = "scripted-test-llm"):
+        self.replies = list(replies)
+        self.model_name = model_name
+        self.calls: List[List[Message]] = []
+
+    def get_model_name(self) -> str:
+        return self.model_name
+
+    def generate(self, messages: List[Message], **kwargs) -> LLMResponse:
+        self.calls.append(list(messages))
+        reply = self.replies[min(len(self.calls) - 1, len(self.replies) - 1)]
+        return LLMResponse(content=reply, model=self.model_name, provider="test")
+
+
+class FailingLLM(BaseLLMProvider):
+    """Test double whose every call fails like an unreachable provider."""
+
+    def get_model_name(self) -> str:
+        return "failing-test-llm"
+
+    def generate(self, messages: List[Message], **kwargs) -> LLMResponse:
+        raise ConnectionError("provider unreachable (test)")

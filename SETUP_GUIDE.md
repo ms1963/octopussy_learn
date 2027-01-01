@@ -9,9 +9,9 @@ Welcome to **Octopussy**, the resilient, enterprise-grade multi-agent platform d
 Octopussy integrates:
 - **POSA Blackboard Architecture:** Autonomous planner, researcher, coder, and critic agents working on a shared blackboard.
 - **Dual-Process Router:**
-  - **System-1 (Jev Reflex):** Sub-millisecond deterministic intent routing, classification, and safety reflex.
+  - **System-1 (Jev):** Optional routing hint from the Jev decision model via the OpenRouter Decisions API (`typesafe/jev-1.16`).
   - **System-2 (LLM Deliberation):** Multi-step reasoning via Ollama or OpenRouter.
-- **Resilience Engineering:** 3-tier fallback cascade (Primary LLM $\to$ Fallback LLM $\to$ Autonomous Local Mock Simulation) with active connectivity validation.
+- **Resilience Engineering:** Primary LLM $\to$ fallback LLM, both real providers with active connectivity checks. If both fail, Octopussy reports the error; it never simulates an answer.
 - **3-Tier Context Memory:** Ephemeral session working memory, Andrey Karpathy Markdown Wiki graph, and episodic vector storage.
 
 ---
@@ -112,12 +112,12 @@ Open your browser at: **`http://localhost:8080`**
 ### A. Honest LLM Connection Reporting
 - In the top-left **Session LLM Configuration** card:
   - When Ollama is running and reachable: Displays **`● ACTIVE`** or **`● READY`** with your model name.
-  - If Ollama is offline: Displays **`● SIMULATED (MOCK)`** in warning amber/red and explicitly notes *“Using Local Mock Engine”*. It will **never** falsely claim an offline provider is active!
+  - If no provider answers: Displays **`● OFFLINE`** (configured but unreachable) or **`● NOT CONFIGURED`**. Tasks then fail with a clear error; there is no mock engine.
   - Press `Cmd + L` (or `Ctrl + L`) to reconfigure the LLM provider, base URL, or API key at runtime.
 
 ### B. Jev System-1 Reflex Tri-State Control
 Click on the **Jev Reflex Engine** card in the left sidebar to cycle between three states:
-1. **`ENABLED` (Cyan):** System-1 reflex active ($<0.15\,\text{ms}$ classification and rapid path).
+1. **`ENABLED` (Cyan):** Jev is asked for a routing hint before the agent runs (network call to the Decisions API).
 2. **`BYPASS` (Amber):** System-1 bypassed; every request goes directly to the full deliberative agent path.
 3. **`UNAVAILABLE` (Rose):** Jev subsystem turned off.
 

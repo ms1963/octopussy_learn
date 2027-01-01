@@ -11,7 +11,8 @@ class OllamaProvider(BaseLLMProvider):
     """Real Ollama HTTP client connecting to local Ollama instance (default port 11434)."""
     def __init__(self, model: str = "llama3", base_url: str = "http://localhost:11434", timeout: Optional[int] = None):
         import os
-        resolved_timeout = timeout or int(os.getenv("OLLAMA_TIMEOUT", "15"))
+        # Local models on CPU need time to load and generate; OCTO_LLM_TIMEOUT / OLLAMA_TIMEOUT override.
+        resolved_timeout = timeout or float(os.getenv("OLLAMA_TIMEOUT", os.getenv("OCTO_LLM_TIMEOUT", "180")))
         self.timeout = resolved_timeout
         self.model = model
         self.base_url = base_url.rstrip("/")

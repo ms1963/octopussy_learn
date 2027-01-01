@@ -84,10 +84,17 @@ security:
                 headers={"Content-Type": "application/json"},
                 method="POST"
             )
-            with urllib.request.urlopen(req) as resp:
+            from unittest import mock
+            from tests.support.mock_llm import ScriptedLLM
+            llm = ScriptedLLM(['Action: {"tool": "calculator", "arguments": {"expression": "100 / 4"}}',
+                               "Final Answer: 25.0"])
+            with mock.patch("octopussy.memory.session.Session.get_llm_provider", return_value=llm), \
+                    urllib.request.urlopen(req) as resp:
                 self.assertEqual(resp.status, 200)
                 data = json.loads(resp.read().decode("utf-8"))
-                self.assertIn("Calculated Result: 25.0", data.get("output", ""))
+                self.assertEqual(data.get("output"), "25.0")
+                self.assertTrue(any(s["phase"] == "ACTING" and "calculator" in s["detail"] for s in data["steps"]))
+                self.assertIn("25", llm.calls[1][-1].content)
 
             # Test POST /api/diagnose
             req2 = urllib.request.Request(
@@ -99,7 +106,7 @@ security:
             with urllib.request.urlopen(req2) as resp:
                 self.assertEqual(resp.status, 200)
                 diag = json.loads(resp.read().decode("utf-8"))
-                self.assertEqual(diag.get("overall_status"), "HEALTHY")
+                self.assertIn(diag.get("overall_status"), ("HEALTHY", "DEGRADED"))
         finally:
             server.shutdown()
             server.server_close()

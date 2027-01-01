@@ -58,33 +58,38 @@ class SelfDiagnosisEngine:
         else:
             results.append({"component": "tool_registry", "status": "DEGRADED", "details": f"Missing core tools: {missing}"})
 
-        # 4. LLM Providers & Failover Integrity
-        from octopussy.llm.base import Message
-        from octopussy.llm.failover import FailoverLLMProvider
-        from octopussy.llm.base import BaseLLMProvider, LLMResponse
-        
-        class ProbeProvider(BaseLLMProvider):
-            def get_model_name(self) -> str: return "self_probe"
-            def generate(self, messages, **kwargs) -> LLMResponse:
-                return LLMResponse(content="pong", model="self_probe", provider="probe", total_tokens=1)
+        # 4. Configured LLM provider: real reachability / authentication probe
+        from octopussy.llm.factory import check_provider_status
+        try:
+            st = check_provider_status()
+            label = st.get("status_label", "UNKNOWN")
+            detail = f"{st.get('provider')}/{st.get('model')}: {label}"
+            if st.get("details"):
+                detail += f" ({st['details']})"
+            if label == "ACTIVE":
+                results.append({"component": "llm_provider", "status": "HEALTHY", "details": detail})
+            elif label == "FALLBACK ACTIVE":
+                results.append({"component": "llm_provider", "status": "DEGRADED", "details": detail})
+            else:
+                results.append({"component": "llm_provider", "status": "UNHEALTHY", "details": detail})
+        except Exception as e:
+            results.append({"component": "llm_provider", "status": "UNHEALTHY", "details": f"Status check failed: {e}"})
 
-        probe_failover = FailoverLLMProvider(primary=ProbeProvider())
-        resp = probe_failover.generate([Message(role="user", content="ping")])
-        if resp.content == "pong":
-            results.append({"component": "llm_failover_engine", "status": "HEALTHY", "details": "Failover router verified"})
+        # 5. Jev System-1 decision model (real call, only when Jev is enabled)
+        from octopussy.config import get_config
+        jev_cfg = get_config().jev
+        if jev_cfg.enabled:
+            from octopussy.jev.client import JevSystem1Proxy, JevUnavailableError
+            try:
+                res = JevSystem1Proxy(jev_cfg).decide("Check the system health and memory usage")
+                results.append({"component": "jev_system1", "status": "HEALTHY",
+                                "details": f"{jev_cfg.model} answered '{res.choice}' ({res.confidence:.2f}) in {res.latency_ms} ms"})
+            except JevUnavailableError as e:
+                results.append({"component": "jev_system1", "status": "DEGRADED", "details": str(e)})
         else:
-            results.append({"component": "llm_failover_engine", "status": "UNHEALTHY", "details": "Unexpected probe response"})
+            results.append({"component": "jev_system1", "status": "DISABLED", "details": "Jev is disabled in the configuration"})
 
-        # 5. Jev System-1 Reflex Engine Verification
-        from octopussy.jev.client import JevDecisionClient
-        jev = JevDecisionClient()
-        choice_res = jev.choose("query database table", ["db_query", "web_search", "music_player"])
-        if choice_res.choice == "db_query":
-            results.append({"component": "jev_system1_reflex", "status": "HEALTHY", "details": f"Sub-millisecond reflex verified ({choice_res.latency_ms}ms)"})
-        else:
-            results.append({"component": "jev_system1_reflex", "status": "DEGRADED", "details": f"Reflex misclassified as {choice_res.choice}"})
-
-        overall_status = "HEALTHY" if all(r["status"] in ("HEALTHY", "REPAIRED") for r in results) else "DEGRADED"
+        overall_status = "HEALTHY" if all(r["status"] in ("HEALTHY", "REPAIRED", "DISABLED") for r in results) else "DEGRADED"
 
         return {
             "overall_status": overall_status,

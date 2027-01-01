@@ -95,7 +95,10 @@ class ReACTAgent(BaseAgent):
                 self.notify("LEARNING_ERROR", str(e))
         return answer
 
-    def run(self, task: str, max_iterations: Optional[int] = None) -> str:
+    def run(self, task: str, max_iterations: Optional[int] = None,
+            context: Optional[List[Message]] = None, attachments: Optional[List[Any]] = None) -> str:
+        """Run the loop. `context` holds earlier turns of the conversation (user/assistant
+        messages), `attachments` are passed to the LLM with the task message."""
         max_iterations = max_iterations or self.max_iterations
         self.notify("ACTIVE", f"Agent initialized with goal: {task}")
         self.last_trajectory = []
@@ -128,7 +131,10 @@ class ReACTAgent(BaseAgent):
         self.last_executor = executor
 
         history = [Message(role="system", content=self.build_system_prompt(registry, executor.visible_tools()))]
-        history.append(Message(role="user", content=task))
+        for m in context or []:
+            if m.role in ("user", "assistant") and m.content:
+                history.append(Message(role=m.role, content=m.content))
+        history.append(Message(role="user", content=task, attachments=list(attachments or [])))
 
         for step in range(1, max_iterations + 1):
             self.notify("THINKING", f"Cycle {step}: Analyzing problem state...")

@@ -6,14 +6,13 @@ from unittest.mock import patch, MagicMock
 
 from octopussy.config import OctopussyConfig, LLMConfig, JevConfig, MCPConfig, get_config, set_config
 from octopussy.llm.base import Message, LLMResponse
-from octopussy.llm.mock import MockLLMProvider
-from octopussy.llm.factory import create_llm_provider, check_provider_status, OfflineFallbackProvider
+from tests.support.mock_llm import MockLLMProvider
+from octopussy.llm.factory import create_llm_provider, check_provider_status, LLMNotConfiguredError
 from octopussy.llm.failover import FailoverLLMProvider
 from octopussy.llm.openrouter import OpenRouterProvider
 from octopussy.llm.ollama import OllamaProvider
-from octopussy.llm.local_sim import LocalSynthesisLLMProvider
 from octopussy.memory.session import SessionManager, Session
-from octopussy.channels.gateway import ChannelGateway, WebhookAdapter
+from octopussy.channels.gateway import ChannelGateway, WebhookAdapter, ChannelError
 from octopussy.channels.telegram_adapter import TelegramAdapter
 from octopussy.channels.email_adapter import EmailAdapter
 from octopussy.scheduler.engine import TaskScheduler
@@ -26,6 +25,41 @@ from octopussy.skills.registry import SkillsRegistry
 from octopussy.tools.builtin import create_default_registry
 from octopussy.cli import main
 from octopussy.ui.server import OctopussyHandler
+
+class _FakeBotAPI:
+    """Local HTTP test double of the Telegram Bot API (tests only)."""
+
+    def __enter__(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        outer = self
+        self.requests = []
+
+        class H(BaseHTTPRequestHandler):
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(n) or b"{}")
+                outer.requests.append((self.path, body))
+                result = [] if self.path.endswith("/getUpdates") else {"message_id": 1}
+                data = json.dumps({"ok": True, "result": result}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = HTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.srv.server_port}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc):
+        self.srv.shutdown()
+        self.srv.server_close()
+
 
 class TestFastTargetedCoverage(unittest.TestCase):
     def test_mock_llm(self):
@@ -73,14 +107,6 @@ class TestFastTargetedCoverage(unittest.TestCase):
             self.assertEqual(ol.generate([Message(role="user", content="hi")]).content, "ol_res")
             self.assertIn("ol_token", list(ol.generate_stream([Message(role="user", content="hi")])))
 
-        # Local Sim
-        loc = LocalSynthesisLLMProvider()
-        self.assertIn("synthesis", loc.get_model_name())
-        for q in ["calculate 24*365", "who is Alan Turing?", "help with commands", "general prompt"]:
-            res = loc.generate([Message(role="user", content=q)])
-            self.assertTrue(len(res.content) > 0)
-        list(loc.generate_stream([Message(role="user", content="help")]))
-
         # Failover
         m1 = MockLLMProvider("m1")
         m2 = MockLLMProvider("m2")
@@ -90,9 +116,12 @@ class TestFastTargetedCoverage(unittest.TestCase):
         # Factory & Status
         stat = check_provider_status()
         self.assertIn("provider", stat)
-        off = OfflineFallbackProvider()
-        off.generate([Message(role="user", content="test")])
-        list(off.generate_stream([Message(role="user", content="test")]))
+        # No silent offline simulator: without any provider the factory fails loudly.
+        empty = OctopussyConfig()
+        empty.llm = LLMConfig(provider="", model="", base_url="", api_key="", fallback_provider="",
+                              fallback_model="", fallback_base_url="")
+        with self.assertRaises(LLMNotConfiguredError):
+            create_llm_provider(empty)
 
     def test_session_manager(self):
         sm = SessionManager.get_instance()
@@ -108,16 +137,21 @@ class TestFastTargetedCoverage(unittest.TestCase):
         gw = ChannelGateway.get_instance()
         adapters = gw.list_adapters()
         self.assertTrue(len(adapters) >= 2)
-        sent = gw.send_message("telegram", "chat_123", "test msg")
-        self.assertTrue(sent)
         info = gw.get_adapter_info("telegram")
         self.assertEqual(info["name"], "telegram")
+        if not info.get("enabled"):
+            # Unconfigured channels refuse to send instead of pretending success.
+            with self.assertRaises(ValueError):
+                gw.send_message("telegram", "chat_123", "test msg")
 
-        t = TelegramAdapter("token")
-        self.assertTrue(t.send("chat1", "hi"))
-        e = EmailAdapter("user@test.local", "pass", "smtp.test.local", 587)
-        res_email = e.send("to@test.local", "sub\n\nbody")
-        self.assertIn(res_email, (True, False))
+        with _FakeBotAPI() as api:
+            t = TelegramAdapter("token", api_base=api.url)
+            self.assertTrue(t.send("chat1", "hi"))
+            self.assertEqual(api.requests[-1][0], "/bottoken/sendMessage")
+            self.assertEqual(api.requests[-1][1], {"chat_id": "chat1", "text": "hi"})
+        e = EmailAdapter(smtp_host="127.0.0.1", smtp_port=1, username="u", password="p", timeout=1)
+        with self.assertRaises(ChannelError):
+            e.send("to@test.local", "sub\n\nbody")
 
     def test_scheduler_engine(self):
         sched = TaskScheduler.get_instance()
@@ -310,10 +344,13 @@ instructions: Run test
         self.assertTrue(hasattr(u, "http"))
 
     def test_telegram_adapter_coverage(self):
-        t = TelegramAdapter("test_token")
-        self.assertEqual(t.channel_name, "telegram")
-        self.assertTrue(t.send("user", "hi"))
-        self.assertIsNone(t.receive())
+        with _FakeBotAPI() as api:
+            t = TelegramAdapter("test_token", api_base=api.url)
+            self.assertEqual(t.channel_name, "telegram")
+            self.assertTrue(t.send("user", "hi"))
+            self.assertIsNone(t.receive())
+        with self.assertRaises(ChannelError):
+            TelegramAdapter("")
 
     def test_ui_server_remaining_branches(self):
         class MockSocket:
@@ -379,7 +416,9 @@ instructions: Run test
 
     def test_skills_and_tools_edge_branches(self):
         from octopussy.tools.builtin import web_search, web_fetch, csv_query, git_status
-        web_search("test query")
+        with patch("urllib.request.urlopen", side_effect=OSError("offline")):
+            with self.assertRaises(RuntimeError):
+                web_search("test query")
         csv_query("test.csv", filter_col="col1", filter_val="val1")
         git_status(".")
 

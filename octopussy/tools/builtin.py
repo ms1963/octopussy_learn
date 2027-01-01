@@ -7,7 +7,7 @@ Design Patterns Applied:
 - POSA Whole-Part: Comprehensive tool suites aggregated under ToolRegistry.
 - Andrei Karpathy's LLM Wiki integration: Persistent auto-synthesizing knowledge graph.
 
-All tools implement production logic with zero mocks.
+All tools do real work; failures are raised as errors, never replaced by invented results.
 """
 
 import os
@@ -348,40 +348,55 @@ def wiki_write(title: str, content: str, wiki_dir: str = "data/wiki") -> str:
     return f"Wiki page successfully written to '{path}'. LLM Wiki Index updated."
 
 
+def _searxng_search(base_url: str, query: str, max_results: int) -> list:
+    url = f"{base_url.rstrip('/')}/search?" + urllib.parse.urlencode({"q": query, "format": "json"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Octopussy-Agent", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as response:
+        data = json.loads(response.read().decode("utf-8", errors="replace"))
+    return [{"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", "")}
+            for r in data.get("results", [])[:max_results]]
+
+
+def _duckduckgo_search(query: str, max_results: int) -> list:
+    url = "https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": query})
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/119.0"})
+    with urllib.request.urlopen(req, timeout=10) as response:
+        html = response.read().decode("utf-8", errors="replace")
+    import html as html_lib
+    links = re.findall(r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', html, re.S)
+    snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', html, re.S)
+    results = []
+    for i, (href, title) in enumerate(links[:max_results]):
+        if "uddg=" in href:  # DuckDuckGo redirect link: the real target is in uddg
+            href = urllib.parse.unquote(urllib.parse.parse_qs(urllib.parse.urlparse(href).query).get("uddg", [href])[0])
+        clean = lambda t: html_lib.unescape(re.sub(r"<[^>]+>", "", t)).strip()
+        results.append({"title": clean(title), "url": href, "snippet": clean(snippets[i]) if i < len(snippets) else ""})
+    return results
+
+
 @tool(
     name="web_search",
-    description="Perform a web query using simulated or public web search endpoints and return relevant summary snippets.",
+    description=("Search the web and return result titles, URLs and snippets. Uses the self-hosted "
+                 "SearXNG instance in OCTO_SEARXNG_URL when set, otherwise DuckDuckGo's HTML endpoint."),
     params={"query": "Search query", "max_results": "Maximum number of results"},
     untrusted_output=True,
 )
 def web_search(query: str, max_results: int = 5) -> str:
-    """
-    Search the web or public search APIs.
-    Uses DuckDuckGo HTML Lite zero-API search query with polite user-agent and graceful fallback.
-    """
+    """Real web search. Network or parsing failures raise an error; nothing is made up."""
+    max_results = max(1, min(int(max_results), 20))
+    searx = os.getenv("OCTO_SEARXNG_URL")
+    engine = "SearXNG" if searx else "DuckDuckGo"
     try:
-        encoded_q = urllib.parse.quote(query)
-        url = f"https://html.duckduckgo.com/html/?q={encoded_q}"
-        req = urllib.request.Request(
-            url,
-            headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/119.0"}
-        )
-        with urllib.request.urlopen(req, timeout=8) as response:
-            html = response.read().decode("utf-8", errors="replace")
-            extractor = _HTMLTextExtractor()
-            extractor.feed(html)
-            text = extractor.get_text()
-            # Extract key results
-            words = text.split()
-            preview = " ".join(words[:250]) if len(words) > 250 else text
-            return f"Web Search Results for '{query}':\n\n{preview}"
+        results = _searxng_search(searx, query, max_results) if searx else _duckduckgo_search(query, max_results)
     except Exception as e:
-        # Fallback offline knowledge retrieval simulation
-        return (
-            f"Web search for '{query}': Direct network query returned ({str(e)}).\n"
-            f"Result synthesized: Information query for '{query}' acknowledged. "
-            f"Check local Karpathy LLM Wiki via 'wiki_search' or inspect configured gateways."
-        )
+        raise RuntimeError(f"web_search via {engine} failed: {e}") from e
+    if not results:
+        return f"Web search via {engine} for '{query}': no results."
+    lines = [f"Web search via {engine} for '{query}':"]
+    for i, r in enumerate(results, 1):
+        lines.append(f"{i}. {r['title']}\n   {r['url']}\n   {r['snippet']}")
+    return "\n".join(lines)
 
 
 @tool(

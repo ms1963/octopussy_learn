@@ -11,7 +11,7 @@ class OpenRouterProvider(BaseLLMProvider):
     """Real OpenRouter client connecting to OpenRouter API (OpenAI-compatible)."""
     def __init__(self, api_key: str, model: str = "anthropic/claude-3.5-sonnet", base_url: str = "https://openrouter.ai/api/v1", timeout: Optional[int] = None):
         import os
-        resolved_timeout = timeout or int(os.getenv("OPENROUTER_TIMEOUT", "15"))
+        resolved_timeout = timeout or float(os.getenv("OPENROUTER_TIMEOUT", os.getenv("OCTO_LLM_TIMEOUT", "60")))
         self.timeout = resolved_timeout
         self.api_key = api_key
         self.model = model

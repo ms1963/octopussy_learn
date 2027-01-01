@@ -1,28 +1,20 @@
 """
 LLM Provider Factory.
-Creates and configures LLM providers dynamically based on OctopussyConfig.
-Ensures strict connection validation: never reports an offline or simulated provider as active.
-Supports all 13 primary & fallback providers:
-- openrouter
-- ollama
-- lmstudio
-- llamacpp
-- mlx
-- openai
-- anthropic
-- generic_anthropic
-- generic_openai
-- groq
-- gemini
-- azure
-- aws
+
+Creates real LLM providers from OctopussyConfig. There is no simulator and no
+silent offline fallback: if neither the primary nor the fallback provider can
+be built, create_llm_provider() raises LLMNotConfiguredError, and every call
+that fails at runtime surfaces the real error of the provider.
+
+Supported providers (primary and fallback):
+openrouter, ollama, lmstudio, llamacpp, mlx, openai, anthropic,
+generic_anthropic, generic_openai, groq, gemini, azure, aws
 """
 
 import os
-import time
 import socket
 from urllib.parse import urlparse
-from typing import Optional, Tuple, Dict, Any
+from typing import Optional, Tuple
 
 try:
     import requests
@@ -30,290 +22,220 @@ except ImportError:
     from octopussy.utils import http as requests
 
 from octopussy.config import get_config, OctopussyConfig
-from octopussy.llm.base import BaseLLMProvider, Message, LLMResponse
+from octopussy.llm.base import BaseLLMProvider
 from octopussy.llm.ollama import OllamaProvider
 from octopussy.llm.openrouter import OpenRouterProvider
 from octopussy.llm.universal import OpenAICompatibleProvider, AnthropicCompatibleProvider
 from octopussy.llm.failover import FailoverLLMProvider
 from octopussy.llm.tool import set_active_llm_provider
-from octopussy.llm.local_sim import LocalSynthesisLLMProvider
-from octopussy.llm.configurator import LLMConfigurator, SUPPORTED_PROVIDERS
+from octopussy.llm.configurator import LLMConfigurator
+
+# Markers of unfilled template values. A URL or key containing one of them is not a configuration.
+_PLACEHOLDERS = ("YOUR_", "YOUR-", "your-resource", "your-deployment", "my-custom-llm.corp.internal",
+                 "my-anthropic-proxy.corp.internal")
+_LOCAL_OPENAI = ("lmstudio", "llamacpp", "mlx")
+_CLOUD_OPENAI_URLS = {
+    "openai": "https://api.openai.com/v1",
+    "groq": "https://api.groq.com/openai/v1",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "aws": "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
+}
+_STATUS_TIMEOUT = float(os.getenv("OCTO_LLM_STATUS_TIMEOUT", "0.8"))
+
+
+class LLMNotConfiguredError(RuntimeError):
+    """No usable LLM provider is configured. Octopussy never invents answers, so it stops here."""
+
+
+def _is_placeholder(value: Optional[str]) -> bool:
+    return bool(value) and any(p in value for p in _PLACEHOLDERS)
 
 
 def is_endpoint_reachable(url: str, timeout: float = 0.25) -> bool:
+    """TCP reachability of the host/port behind an URL."""
     try:
         parsed = urlparse(url)
         host = parsed.hostname or "127.0.0.1"
-        if parsed.port:
-            port = parsed.port
-        elif parsed.scheme == "https":
-            port = 443
-        elif "11434" in str(url):
-            port = 11434
-        elif "1234" in str(url):
-            port = 1234
-        elif "8080" in str(url):
-            port = 8080
-        else:
-            port = 80
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
         with socket.create_connection((host, port), timeout=timeout):
             return True
     except Exception:
         return False
 
 
-class OfflineFallbackProvider(LocalSynthesisLLMProvider):
-    """Rich fallback provider when no external LLM endpoint is reachable or configured."""
-    def __init__(self, reason: str = "External LLM unreachable"):
-        super().__init__()
-        self.reason = reason
-        self.is_simulated = True
+def _resolve_key(p_id: str, api_key: Optional[str]) -> str:
+    if api_key and not _is_placeholder(api_key):
+        return api_key
+    profile = LLMConfigurator.get_provider_profile(p_id)
+    env_key = os.getenv(profile.env_key_var, "") if profile else ""
+    return "" if _is_placeholder(env_key) else env_key
 
 
-def _instantiate_single_provider(
+def build_single_provider(
     provider_name: str,
     model: str,
     base_url: Optional[str] = None,
-    api_key: Optional[str] = None
-) -> Optional[BaseLLMProvider]:
-    """Helper to instantiate a concrete provider instance based on provider identifier."""
+    api_key: Optional[str] = None,
+) -> Tuple[Optional[BaseLLMProvider], str]:
+    """Build one real provider. Returns (provider, "") or (None, reason it cannot be built)."""
     p_id = (provider_name or "").lower().strip()
+    if not p_id or p_id == "none":
+        return None, "no provider configured"
     profile = LLMConfigurator.get_provider_profile(p_id)
-    resolved_base = base_url or (profile.default_base_url if profile else None)
+    if profile is None:
+        return None, f"unknown provider '{provider_name}'"
+    p_id = profile.id
+    url = base_url if (base_url and not _is_placeholder(base_url)) else None
+    key = _resolve_key(p_id, api_key)
+    model = model or profile.default_model
 
-    # 1. Ollama
     if p_id == "ollama":
-        url = resolved_base or "http://localhost:11434"
-        if is_endpoint_reachable(url, timeout=0.25):
-            return OllamaProvider(model=model or "llama3.1:8b", base_url=url)
-        return None
+        name = model[len("ollama/"):] if model.startswith("ollama/") else model
+        return OllamaProvider(model=name, base_url=url or profile.default_base_url), ""
 
-    # 2. OpenRouter
+    if p_id in _LOCAL_OPENAI:
+        return OpenAICompatibleProvider(p_id, model, url or profile.default_base_url, api_key=key), ""
+
     if p_id == "openrouter":
-        key = api_key or os.getenv("OPENROUTER_API_KEY", "")
-        if key and key != "YOUR_OPENROUTER_API_KEY":
-            return OpenRouterProvider(
-                api_key=key,
-                model=model or "anthropic/claude-3.5-sonnet",
-                base_url=resolved_base or "https://openrouter.ai/api/v1"
-            )
-        return None
+        if not key:
+            return None, "OpenRouter needs OPENROUTER_API_KEY (or llm.api_key)"
+        return OpenRouterProvider(api_key=key, model=model, base_url=url or profile.default_base_url), ""
 
-    # 3. Anthropic & Generic Anthropic
     if p_id in ("anthropic", "generic_anthropic"):
-        key = api_key or os.getenv("ANTHROPIC_API_KEY", "")
-        if key and key != "YOUR_ANTHROPIC_API_KEY":
-            return AnthropicCompatibleProvider(
-                provider_name=p_id,
-                model=model or "claude-3-5-sonnet-20241022",
-                base_url=resolved_base or "https://api.anthropic.com/v1",
-                api_key=key
-            )
-        return None
+        if p_id == "generic_anthropic" and not url:
+            return None, "generic_anthropic needs an explicit base_url"
+        if not key:
+            return None, f"{profile.display_name} needs {profile.env_key_var} (or llm.api_key)"
+        return AnthropicCompatibleProvider(p_id, model, url or profile.default_base_url, api_key=key), ""
 
-    # 4. Local OpenAI-compatible servers (LM Studio, llama.cpp, MLX)
-    if p_id in ("lmstudio", "llamacpp", "mlx"):
-        url = resolved_base or ("http://localhost:1234/v1" if p_id == "lmstudio" else "http://localhost:8080/v1")
-        if is_endpoint_reachable(url, timeout=0.25):
-            return OpenAICompatibleProvider(
-                provider_name=p_id,
-                model=model or "local-model",
-                base_url=url,
-                api_key=api_key or "local"
-            )
-        return None
+    if p_id == "generic_openai":
+        if not url:
+            return None, "generic_openai needs an explicit base_url"
+        return OpenAICompatibleProvider(p_id, model, url, api_key=key), ""
 
-    # 5. Cloud OpenAI-compatible services (OpenAI, Groq, Gemini, Azure, AWS, Generic OpenAI)
-    env_vars = {
-        "openai": "OPENAI_API_KEY",
-        "generic_openai": "OPENAI_API_KEY",
-        "groq": "GROQ_API_KEY",
-        "gemini": "GEMINI_API_KEY",
-        "azure": "AZURE_OPENAI_API_KEY",
-        "aws": "AWS_SECRET_ACCESS_KEY"
-    }
-    key_var = env_vars.get(p_id, "OPENAI_API_KEY")
-    key = api_key or os.getenv(key_var, "")
+    if p_id == "azure":
+        if not url:
+            return None, "azure needs base_url https://<resource>.openai.azure.com/openai/deployments/<deployment>"
+        if not key:
+            return None, f"azure needs {profile.env_key_var} (or llm.api_key)"
+        return OpenAICompatibleProvider(p_id, model, url, api_key=key), ""
 
-    if p_id == "generic_openai" and not key:
-        # Generic local or intranet proxy might not require auth key
-        key = "none"
+    # openai, groq, gemini, aws (Bedrock OpenAI-compatible endpoint)
+    if not key:
+        return None, f"{profile.display_name} needs {profile.env_key_var} (or llm.api_key)"
+    return OpenAICompatibleProvider(p_id, model, url or _CLOUD_OPENAI_URLS.get(p_id, profile.default_base_url),
+                                    api_key=key), ""
 
-    if key and key != f"YOUR_{p_id.upper()}_API_KEY":
-        default_urls = {
-            "openai": "https://api.openai.com/v1",
-            "generic_openai": "http://localhost:8000/v1",
-            "groq": "https://api.groq.com/openai/v1",
-            "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
-            "azure": "https://your-resource.openai.azure.com/openai/deployments/your-deployment",
-            "aws": "https://bedrock-runtime.us-east-1.amazonaws.com/model"
-        }
-        url = resolved_base or default_urls.get(p_id, "https://api.openai.com/v1")
-        return OpenAICompatibleProvider(
-            provider_name=p_id,
-            model=model or "default-model",
-            base_url=url,
-            api_key=key
-        )
 
-    return None
+def _instantiate_single_provider(provider_name: str, model: str, base_url: Optional[str] = None,
+                                 api_key: Optional[str] = None) -> Optional[BaseLLMProvider]:
+    """Backward-compatible helper: the provider or None."""
+    return build_single_provider(provider_name, model, base_url, api_key)[0]
+
+
+def _probe(provider: BaseLLMProvider, p_id: str, timeout: float) -> Tuple[bool, str]:
+    """Real readiness check against the provider's API (no generation, no cost)."""
+    try:
+        if isinstance(provider, OllamaProvider):
+            r = requests.get(f"{provider.base_url}/api/tags", timeout=timeout)
+            if r.status_code != 200:
+                return False, f"HTTP {r.status_code} from {provider.base_url}/api/tags"
+            names = [m.get("name", "") for m in r.json().get("models", [])]
+            if provider.model not in names and f"{provider.model}:latest" not in names:
+                return False, f"Ollama online, but model '{provider.model}' is not pulled"
+            return True, "online, model available"
+        if isinstance(provider, OpenRouterProvider):
+            r = requests.get(f"{provider.base_url.rstrip('/')}/auth/key",
+                             headers={"Authorization": f"Bearer {provider.api_key}"}, timeout=timeout)
+            return (r.status_code == 200), ("key accepted" if r.status_code == 200 else f"key check HTTP {r.status_code}")
+        if isinstance(provider, AnthropicCompatibleProvider):
+            r = requests.get(f"{provider.base_url}/models", timeout=timeout,
+                             headers={"x-api-key": provider.api_key, "anthropic-version": provider.anthropic_version})
+            return (r.status_code == 200), ("key accepted" if r.status_code == 200 else f"models HTTP {r.status_code}")
+        if isinstance(provider, OpenAICompatibleProvider):
+            if p_id in ("azure", "aws"):
+                # Neither endpoint offers a cheap authenticated listing call: only reachability is checked.
+                ok = is_endpoint_reachable(provider.base_url, timeout=timeout)
+                return ok, ("endpoint reachable (key not verified)" if ok else f"{provider.base_url} unreachable")
+            headers = {"Authorization": f"Bearer {provider.api_key}"} if provider.api_key else {}
+            r = requests.get(f"{provider.base_url}/models", headers=headers, timeout=timeout)
+            return (r.status_code == 200), ("online" if r.status_code == 200 else f"models HTTP {r.status_code}")
+        return False, "unknown provider type"
+    except Exception as e:
+        return False, f"unreachable ({type(e).__name__})"
 
 
 def check_provider_status(config: Optional[OctopussyConfig] = None) -> dict:
-    """Check connectivity and readiness of configured primary & fallback LLM providers."""
+    """Check the configured primary and fallback providers against their real APIs."""
     cfg = config or get_config()
     provider_name = (cfg.llm.provider or "none").lower()
-    model_name = cfg.llm.model or "unconfigured"
-    fallback_prov_name = (cfg.llm.fallback_provider or "").lower()
-    fallback_model_name = cfg.llm.fallback_model or ""
+    model_name = cfg.llm.model or ""
+    fb_name = (cfg.llm.fallback_provider or "").lower()
+    fb_model = cfg.llm.fallback_model or ""
 
-    primary_connected = False
-    fallback_connected = False
-    details = ""
+    def check(name, model, base_url, key):
+        prov, reason = build_single_provider(name, model, base_url, key)
+        if prov is None:
+            return False, False, reason
+        ok, detail = _probe(prov, (name or "").lower(), _STATUS_TIMEOUT)
+        return True, ok, detail
 
-    # Test primary
-    profile = LLMConfigurator.get_provider_profile(provider_name)
-    api_key_set = bool(cfg.llm.api_key and "YOUR_" not in cfg.llm.api_key)
-    if profile and not api_key_set and os.getenv(profile.env_key_var):
-        api_key_set = True
+    p_conf, p_ok, p_detail = check(provider_name, model_name, cfg.llm.base_url, cfg.llm.api_key)
+    details = f"{provider_name}: {p_detail}"
+    f_conf, f_ok = False, False
+    if fb_name:
+        f_conf, f_ok, f_detail = check(fb_name, fb_model, getattr(cfg.llm, "fallback_base_url", None),
+                                       getattr(cfg.llm, "fallback_api_key", None))
+        details += f" | fallback {fb_name}: {f_detail}"
 
-    if provider_name == "ollama":
-        base_url = cfg.llm.base_url or os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-        try:
-            r = requests.get(f"{base_url.rstrip('/')}/api/tags", timeout=0.35)
-            if r.status_code == 200:
-                models = [m.get("name") for m in r.json().get("models", [])]
-                primary_connected = True
-                details = f"Ollama Online (Model '{model_name}' ready)"
-            else:
-                details = f"Ollama HTTP {r.status_code} at {base_url}"
-        except Exception:
-            details = f"Ollama offline / unreachable at {base_url}"
-
-    elif provider_name in ("lmstudio", "llamacpp", "mlx"):
-        base_url = cfg.llm.base_url or (profile.default_base_url if profile else "http://localhost:8080/v1")
-        if is_endpoint_reachable(base_url, timeout=0.35):
-            primary_connected = True
-            details = f"{profile.display_name if profile else provider_name} Local Server Online"
-        else:
-            details = f"{profile.display_name if profile else provider_name} offline at {base_url}"
-
-    elif provider_name == "openrouter":
-        effective_key = cfg.llm.api_key or os.getenv("OPENROUTER_API_KEY", "")
-        if not effective_key or "YOUR_OPENROUTER_API_KEY" in effective_key:
-            primary_connected = False
-            details = "No OpenRouter API key configured"
-        else:
-            try:
-                r = requests.get(
-                    "https://openrouter.ai/api/v1/auth/key",
-                    headers={"Authorization": f"Bearer {effective_key}"},
-                    timeout=0.35
-                )
-                if r.status_code == 200:
-                    primary_connected = True
-                    details = f"OpenRouter Online ({model_name})"
-                else:
-                    primary_connected = False
-                    details = f"OpenRouter Auth Check HTTP {r.status_code}"
-            except Exception:
-                primary_connected = False
-                details = "OpenRouter offline / network unreachable"
-
-    elif profile and profile.category in ("cloud", "enterprise", "generic"):
-        if api_key_set or not profile.requires_api_key:
-            primary_connected = True
-            details = f"{profile.display_name} Configured ({model_name})"
-        else:
-            details = f"{profile.display_name} Requires {profile.env_key_var}"
-
-    # Test Fallback
-    if fallback_prov_name:
-        f_prof = LLMConfigurator.get_provider_profile(fallback_prov_name)
-        if fallback_prov_name == "ollama":
-            f_base = getattr(cfg.llm, "fallback_base_url", None) or os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-            if is_endpoint_reachable(f_base, timeout=0.25):
-                fallback_connected = True
-                details += f" | Fallback Ollama Online ({fallback_model_name})"
-        elif fallback_prov_name in ("lmstudio", "llamacpp", "mlx"):
-            f_base = getattr(cfg.llm, "fallback_base_url", None) or (f_prof.default_base_url if f_prof else "http://localhost:8080/v1")
-            if is_endpoint_reachable(f_base, timeout=0.25):
-                fallback_connected = True
-                details += f" | Fallback {fallback_prov_name} Online"
-        elif f_prof:
-            f_key = getattr(cfg.llm, "fallback_api_key", None) or os.getenv(f_prof.env_key_var, "")
-            if f_key or not f_prof.requires_api_key:
-                fallback_connected = True
-                details += f" | Fallback {f_prof.display_name} Configured"
-
-    # Operational status determination
-    if primary_connected:
-        operational_provider = provider_name
-        operational_model = model_name
-        active_engine = "primary"
-        status_label = "ACTIVE"
-    elif fallback_connected:
-        operational_provider = fallback_prov_name
-        operational_model = fallback_model_name
-        active_engine = "fallback"
-        status_label = "FALLBACK ACTIVE"
+    if p_ok:
+        op, om, engine, label = provider_name, model_name, "primary", "ACTIVE"
+    elif f_ok:
+        op, om, engine, label = fb_name, fb_model, "fallback", "FALLBACK ACTIVE"
+    elif p_conf or f_conf:
+        op, om, engine, label = "none", "", "none", "OFFLINE"
     else:
-        operational_provider = "MOCK / SIMULATED"
-        operational_model = "Local Autonomous Fallback"
-        active_engine = "mock_simulation"
-        status_label = "SIMULATED (OFFLINE)"
+        op, om, engine, label = "none", "", "none", "NOT CONFIGURED"
 
     return {
         "provider": provider_name,
         "model": model_name,
-        "operational_provider": operational_provider,
-        "operational_model": operational_model,
-        "connected": bool(primary_connected or fallback_connected),
-        "primary_connected": primary_connected,
-        "fallback_connected": fallback_connected,
-        "active_engine": active_engine,
-        "status_label": status_label,
-        "api_key_set": api_key_set,
+        "operational_provider": op,
+        "operational_model": om,
+        "connected": bool(p_ok or f_ok),
+        "primary_connected": p_ok,
+        "fallback_connected": f_ok,
+        "active_engine": engine,
+        "status_label": label,
+        "api_key_set": bool(_resolve_key(provider_name, cfg.llm.api_key)),
         "details": details,
         "jev_enabled": getattr(cfg.jev, "enabled", True),
-        "mcp_count": len(cfg.mcp.servers) if getattr(cfg.mcp, "enabled", False) else 0
+        "mcp_count": len(cfg.mcp.servers) if getattr(cfg.mcp, "enabled", False) else 0,
     }
 
 
-def create_llm_provider(config: Optional[OctopussyConfig] = None, strict: bool = False) -> BaseLLMProvider:
+def create_llm_provider(config: Optional[OctopussyConfig] = None, strict: bool = True) -> BaseLLMProvider:
     """
-    Creates and configures LLM providers for all supported platforms.
+    Build the real provider chain: primary, then the configured fallback.
+    Raises LLMNotConfiguredError when neither can be built. `strict` is kept for API
+    compatibility; Octopussy no longer has a non-strict (simulated) mode.
     """
     cfg = config or get_config()
-    primary = _instantiate_single_provider(
-        provider_name=cfg.llm.provider,
-        model=cfg.llm.model,
-        base_url=cfg.llm.base_url,
-        api_key=cfg.llm.api_key
-    )
-
-    fallback = None
+    primary, p_reason = build_single_provider(cfg.llm.provider, cfg.llm.model, cfg.llm.base_url, cfg.llm.api_key)
+    fallback, f_reason = (None, "")
     if cfg.llm.fallback_provider:
-        fallback = _instantiate_single_provider(
-            provider_name=cfg.llm.fallback_provider,
-            model=cfg.llm.fallback_model or "",
-            base_url=getattr(cfg.llm, "fallback_base_url", None),
-            api_key=getattr(cfg.llm, "fallback_api_key", None)
-        )
+        fallback, f_reason = build_single_provider(
+            cfg.llm.fallback_provider, cfg.llm.fallback_model or "",
+            getattr(cfg.llm, "fallback_base_url", None), getattr(cfg.llm, "fallback_api_key", None))
 
-    if strict and not primary and not fallback:
-        raise ConnectionError(f"Neither configured primary ({cfg.llm.provider}) nor fallback ({cfg.llm.fallback_provider}) could be reached.")
+    chain = [p for p in (primary, fallback) if p is not None]
+    if not chain:
+        msg = f"No usable LLM provider. Primary '{cfg.llm.provider}': {p_reason}."
+        if cfg.llm.fallback_provider:
+            msg += f" Fallback '{cfg.llm.fallback_provider}': {f_reason}."
+        msg += " Run `octopussy configure-llm` or set the provider's API key."
+        raise LLMNotConfiguredError(msg)
 
-    offline_safety = OfflineFallbackProvider(reason=f"Configured provider '{cfg.llm.provider}' unreachable.")
-    fallbacks = []
-    if fallback:
-        fallbacks.append(fallback)
-    fallbacks.append(offline_safety)
-
-    if primary:
-        provider = FailoverLLMProvider(primary=primary, fallbacks=fallbacks)
-    else:
-        provider = FailoverLLMProvider(primary=offline_safety, fallbacks=[])
-
+    provider = FailoverLLMProvider(primary=chain[0], fallbacks=chain[1:])
     set_active_llm_provider(provider)
     return provider

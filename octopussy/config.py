@@ -17,6 +17,7 @@ class LLMConfig:
     fallback_provider: Optional[str] = "ollama"
     fallback_model: Optional[str] = "ollama/gemma4:12b"
     fallback_base_url: Optional[str] = "http://localhost:11434"
+    fallback_api_key: Optional[str] = None
     temperature: float = 0.7
     max_tokens: int = 2048
 
@@ -31,6 +32,12 @@ class JevConfig:
     fast_path_intents: List[str] = field(
         default_factory=lambda: ["calculation", "query_status", "wiki_search", "help"]
     )
+    # Real Jev System-1 decision model, reached through the OpenRouter Decisions API
+    # (POST {base_url}/decisions). The key is read from OCTO_JEV_API_KEY or the env var named here.
+    base_url: str = "https://openrouter.ai/api/v1"
+    model: str = "typesafe/jev-1.16"
+    api_key_env: str = "OPENROUTER_API_KEY"
+    timeout: float = 10.0
 
 
 # Octopussy 2.0 speaks exactly one MCP version.
@@ -130,19 +137,28 @@ class OctopussyConfig:
         # 1. Parse LLM section
         llm_data = data.get("llm", {})
         provider = os.getenv("OCTO_LLM_PROVIDER", llm_data.get("provider", "openrouter")).strip().lower()
-        raw_base_url = os.getenv("OPENROUTER_BASE_URL", os.getenv("OLLAMA_BASE_URL", llm_data.get("base_url")))
+        # The file's base_url belongs to the file's provider; when OCTO_LLM_PROVIDER selects
+        # another provider it must not be reused (e.g. an OpenRouter URL for Ollama).
+        file_provider = str(llm_data.get("provider", "openrouter")).strip().lower()
+        file_base_url = llm_data.get("base_url") if file_provider == provider else None
         if provider == "openrouter":
-            base_url = os.getenv("OPENROUTER_BASE_URL", llm_data.get("base_url", "https://openrouter.ai/api/v1"))
+            base_url = os.getenv("OPENROUTER_BASE_URL", file_base_url or "https://openrouter.ai/api/v1")
         elif provider == "ollama":
-            base_url = os.getenv("OLLAMA_BASE_URL", llm_data.get("base_url", "http://localhost:11434"))
+            base_url = os.getenv("OLLAMA_BASE_URL", file_base_url or "http://localhost:11434")
         else:
-            base_url = raw_base_url
+            base_url = file_base_url
+        base_url = os.getenv("OCTO_LLM_BASE_URL", base_url)
 
         model = os.getenv("OCTO_LLM_MODEL", llm_data.get("model", "gpt-4o-mini"))
-        api_key = os.getenv("OPENROUTER_API_KEY", os.getenv("OCTO_LLM_API_KEY", llm_data.get("api_key")))
+        # A provider-specific key (e.g. OPENROUTER_API_KEY) must never be sent to another vendor.
+        api_key = os.getenv("OCTO_LLM_API_KEY", llm_data.get("api_key"))
+        if provider == "openrouter" and os.getenv("OPENROUTER_API_KEY"):
+            api_key = os.getenv("OPENROUTER_API_KEY")
         fallback_provider = os.getenv("OCTO_FALLBACK_PROVIDER", llm_data.get("fallback_provider", "ollama"))
         fallback_model = os.getenv("OCTO_FALLBACK_MODEL", llm_data.get("fallback_model", "ollama/gemma4:12b"))
-        fallback_base_url = os.getenv("OLLAMA_BASE_URL", llm_data.get("fallback_base_url", "http://localhost:11434"))
+        fallback_base_url = llm_data.get("fallback_base_url", "http://localhost:11434")
+        if (fallback_provider or "").lower() == "ollama" and os.getenv("OLLAMA_BASE_URL"):
+            fallback_base_url = os.getenv("OLLAMA_BASE_URL")
         temperature = float(os.getenv("OCTO_TEMPERATURE", llm_data.get("temperature", 0.7)))
         max_tokens = int(os.getenv("OCTO_MAX_TOKENS", llm_data.get("max_tokens", 2048)))
 
@@ -154,6 +170,7 @@ class OctopussyConfig:
             fallback_provider=fallback_provider,
             fallback_model=fallback_model,
             fallback_base_url=fallback_base_url,
+            fallback_api_key=llm_data.get("fallback_api_key") or os.getenv("OCTO_FALLBACK_API_KEY"),
             temperature=temperature,
             max_tokens=max_tokens
         )
@@ -174,7 +191,11 @@ class OctopussyConfig:
             confidence_threshold=jev_thresh,
             temperature_scaling=jev_temp,
             calibration_window=jev_win,
-            fast_path_intents=jev_intents
+            fast_path_intents=jev_intents,
+            base_url=os.getenv("OCTO_JEV_BASE_URL", jev_data.get("base_url", "https://openrouter.ai/api/v1")),
+            model=os.getenv("OCTO_JEV_MODEL", jev_data.get("model", "typesafe/jev-1.16")),
+            api_key_env=jev_data.get("api_key_env", "OPENROUTER_API_KEY"),
+            timeout=float(os.getenv("OCTO_JEV_TIMEOUT", jev_data.get("timeout", 10.0))),
         )
 
         # 3. Parse MCP 2.0 section
