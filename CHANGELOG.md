@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] - 2027-01-01
+
+Documentation release: all documents describe the state of 2.3.0 and later.
+
+### Changed
+- README: feature list names the scheduler, the channels with listeners, and login/roles/token budgets; new sections for scheduled tasks (`octopussy schedule`) and for users, budgets and `octopussy serve`; the tool-call formats (`Action:`, tags, native Ollama `tool_calls`) and the hidden `llm_generate` are explained; Ollama variables `OLLAMA_NUM_CTX`, `OLLAMA_THINK`, `OLLAMA_TIMEOUT` in the table; the fallback model default is written as in `octopussy.json` (`gemma4:12b`); the heading "What is new in 2.0" is replaced; project layout names the tool-call parser, listeners, plugin loader and login.
+- CONFIGURATION_GUIDE: code layout lists `toolcall.py`, `efficiency/` (not in the request path), `extensions/`, `cli.py` and the scheduler history.
+- SETUP_GUIDE: troubleshooting row for a scheduled task that did not run; tag tool calls are executed since 2.3.0.
+- SECURITY: tool-call parsing covers tags and native `tool_calls`; note that the scheduler history stores full results; no version in the harness heading.
+- Built-in manual (`octopussy help`): new topics `toolcalls`, `scheduler`, `channels`, `security`; the overview lists the scheduler, channels, login and budgets and the available topics; the Jev topic describes Jev as a routing hint (it claimed that Jev makes decisions without the LLM).
+
 ## [2.3.0] - 2027-01-01
 
 ### Fixed
@@ -131,7 +142,8 @@ First public release of the Octopussy Agentic AI Platform on GitHub
 - Repository files: MIT `LICENSE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`,
   `.gitignore`, `.editorconfig`, issue and pull request templates.
 
-[Unreleased]: https://github.com/ms1963/octopussy_learn/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/ms1963/octopussy_learn/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/ms1963/octopussy_learn/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/ms1963/octopussy_learn/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/ms1963/octopussy_learn/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/ms1963/octopussy_learn/compare/v2.1.0...v2.2.0

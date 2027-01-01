@@ -25,8 +25,11 @@ Think of **Octopussy** as an operating system for intelligent AI agents:
 - **Agent Skills (agentskills.io) and Self-Learning:** Agents load skills on demand and propose new skills themselves; a human approves them.
 - **Harness with Guardrails:** Every tool call passes guardrails, a tool policy and, for dangerous tools, a human approval.
 - **Multi-Agent Teams:** Supervisor, sequential, parallel, review, debate, blackboard and handoff teams, plus the older workflows (Pipelines, Shared Blackboards, Coordinator-Workers, Hierarchical Trees).
+- **Scheduler:** Agent tasks every N seconds, once at a given time or daily (optionally on some weekdays), with a task description and a run history in the web UI, the API and the CLI (`octopussy schedule`).
+- **Channels:** Telegram, e-mail (SMTP/IMAP) and signed webhooks; background listeners answer allowed senders (`octopussy serve`).
+- **Users, roles and token budgets:** API-key login for the web UI, roles `admin` and `user`, per-user and global token budgets per month.
 - **Self-Healing Doctor:** Automatically diagnoses problems and repairs missing folders and settings on its own.
-- **Modern Web Dashboard:** A dark cybernetic interface to chat with agents, inspect reasoning, and run tools.
+- **Modern Web Dashboard:** A dark cybernetic interface to chat with agents, inspect reasoning, run tools and manage scheduled tasks.
 
 ---
 
@@ -125,7 +128,7 @@ python3 -m octopussy.cli tools --mcp    # also connect the MCP servers from the 
 
 ---
 
-### Option C2: What is new in 2.0
+### Option C2: Tools, agents, skills, teams, MCP
 
 **Build a tool in another language.** A tool is a folder with a `tool.json` and a program. The program reads its arguments as JSON from stdin and prints the result:
 ```bash
@@ -133,7 +136,7 @@ python3 -m octopussy.cli tools new reverse_text --lang node --dir tools   # also
 ```
 Examples: `examples/polyglot_tools/` (Python, Node.js, Bash, C).
 
-**Run the ReACT agent.** The agent sends name, description and input schema of every tool to the model (in the MCP `tools/list` format). Tool calls are parsed safely, even when arguments contain brackets, commas or code:
+**Run the ReACT agent.** The agent sends name, description and input schema of every tool to the model (in the MCP `tools/list` format). It asks for `Action: {"tool": ..., "arguments": {...}}`, but also executes tool calls that a model writes as tags (`<tool name="...">`, `<tool_call>`, `<function=...>`, `<invoke name="...">`) and native Ollama `tool_calls`. Arguments are parsed safely, even when they contain brackets, commas or code. The nested-LLM tool `llm_generate` is hidden unless `allowed_tools` names it:
 ```bash
 python3 -m octopussy.cli agent "Turn 'Hello, World (2026)!' into a slug"
 python3 -m octopussy.cli agent --allow calculator,file_read "..."   # restrict the run to these tools
@@ -171,7 +174,32 @@ python3 -m octopussy.cli self-diagnose
 
 ---
 
-### Option E: Run the Automated Test Suite
+### Option E: Schedule Agent Tasks
+Scheduled tasks run inside `ui` and `serve`. The task description is the instruction the agent gets:
+```bash
+python3 -m octopussy.cli schedule add news --every 3600 --task "Summarize today's Agentic AI news"
+python3 -m octopussy.cli schedule add report --at 16:00 --task "Write a short status report of the wiki"
+python3 -m octopussy.cli schedule add morning --daily 08:00 --days mon-fri --task "Plan my day"
+python3 -m octopussy.cli schedule list
+python3 -m octopussy.cli schedule run morning            # run now and print the result
+python3 -m octopussy.cli schedule history morning --full
+python3 -m octopussy.cli schedule pause morning          # also: resume, remove
+```
+The web UI has the same functions under **⏰ Scheduler** (with a **History** panel). Times use `scheduler.timezone` (empty = the computer's time zone). Details: [CONFIGURATION_GUIDE.md](CONFIGURATION_GUIDE.md#scheduler).
+
+---
+
+### Option F: Users, Budgets and Background Services
+```bash
+python3 -m octopussy.cli users add alice               # prints the API key once; --role admin for admins
+python3 -m octopussy.cli users list
+python3 -m octopussy.cli budget alice                  # used and remaining tokens
+python3 -m octopussy.cli serve                         # scheduler, Telegram/e-mail listeners, inbound webhook without the UI
+```
+
+---
+
+### Option G: Run the Automated Test Suite
 The tests use test doubles for the LLM, so they need no model or API key. They check the code, not your providers:
 ```bash
 python3 -m unittest discover -s tests -p "test_*.py"
@@ -189,7 +217,8 @@ Settings come from `octopussy.json` (or `-c <file>`), and environment variables 
 | **LLM key / URL** | `OCTO_LLM_API_KEY`, `OCTO_LLM_BASE_URL` | *(provider default)* | For any provider |
 | **OpenRouter key** | `OPENROUTER_API_KEY` | *(empty)* | Used only for OpenRouter and Jev |
 | **Ollama URL** | `OLLAMA_BASE_URL` | `http://localhost:11434` | Local Ollama |
-| **Fallback** | `OCTO_FALLBACK_PROVIDER`, `OCTO_FALLBACK_MODEL` | `ollama`, `ollama/gemma4:12b` | Second real provider |
+| **Fallback** | `OCTO_FALLBACK_PROVIDER`, `OCTO_FALLBACK_MODEL` | from `octopussy.json` (`ollama`, `gemma4:12b`) | Second real provider |
+| **Ollama tuning** | `OLLAMA_NUM_CTX`, `OLLAMA_THINK`, `OLLAMA_TIMEOUT` | `16384`, `false`, `180` | Context window, thinking of reasoning models, timeout in seconds |
 | **Telegram Bot** | `TELEGRAM_BOT_TOKEN` | *(empty)* | Telegram channel |
 | **E-mail** | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `IMAP_HOST` | *(empty)* | SMTP/IMAP channel |
 | **Webhook** | `OCTO_WEBHOOK_URL`, `OCTO_WEBHOOK_SECRET` | *(empty)* | Outbound POST, HMAC-SHA256 signed |
@@ -212,12 +241,13 @@ The UI port is set with `ui --port`. The full reference is in [CONFIGURATION_GUI
 ```text
 octopussy/
 ├── octopussy/             # Core platform code
-│   ├── agents/            # ReACT, Plan-and-Execute, Reflection, Judge
-│   ├── channels/          # E-mail, Telegram, webhook gateway
+│   ├── agents/            # ReACT (+ tool-call parser), Plan-and-Execute, Reflection, Judge
+│   ├── channels/          # E-mail, Telegram, webhook gateway, listeners, inbound webhook
 │   ├── config.py          # Configuration loader
 │   ├── config/            # Package that re-exports config.py
 │   ├── doctor/            # Self-diagnosis and repair engine
-│   ├── efficiency/        # Tiered cache, Event bus
+│   ├── efficiency/        # Tiered cache, Event bus (building blocks, not in the request path)
+│   ├── extensions/        # Plugin loader (tools, providers, channels)
 │   ├── help/              # Built-in manual
 │   ├── i18n/              # Multi-language translations
 │   ├── jev/               # Michael Stal's Jev System-1 Reflex Engine
@@ -228,7 +258,7 @@ octopussy/
 │   ├── multimodal/        # Speech and file attachments
 │   ├── resilience/        # Circuit Breakers, Sagas, Backoff, Rate limiters
 │   ├── scheduler/         # Scheduled tasks: every N s, once at a time, daily; run history
-│   ├── security/          # Agent harness, guardrails, RBAC, token budgets
+│   ├── security/          # Agent harness, guardrails, login/users, RBAC, token budgets
 │   ├── skills/            # Agent Skills (agentskills.io) and self-learning
 │   ├── tools/             # Built-in tools, registry, polyglot tools
 │   ├── ui/                # Cybernetic Web Dashboard (HTML/CSS/JS)

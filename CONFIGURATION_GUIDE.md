@@ -465,8 +465,10 @@ Colors are CSS variables in `:root` of `octopussy/ui/static/styles.css` (for exa
 
 ```
 octopussy/
-├── agents/       ReACT, Plan-and-Execute, Reflection, Judge
-├── channels/     Telegram, e-mail, webhook gateway
+├── agents/       ReACT, tool-call parser (toolcall.py), Plan-and-Execute, Reflection, Judge
+├── channels/     Telegram, e-mail, webhook gateway, listeners, inbound webhook
+├── efficiency/   Tiered cache, event bus (building blocks, not in the request path)
+├── extensions/   Plugin loader
 ├── doctor/       Diagnostics and repair
 ├── jev/          Jev client
 ├── llm/          Real LLM providers and failover
@@ -475,13 +477,14 @@ octopussy/
 ├── multiagent/   Team patterns
 ├── multimodal/   Speech and attachments
 ├── resilience/   Circuit breaker, backoff, rate limiter, saga
-├── scheduler/    Scheduled tasks
-├── security/     Harness, guardrails, RBAC, token budget
+├── scheduler/    Scheduled tasks, run history
+├── security/     Harness, guardrails, login/users, RBAC, token budget
 ├── skills/       Agent Skills and self-learning
 ├── tools/        Registry, built-in and polyglot tools
 ├── ui/           Web server and static files
 ├── workflows/    Pipeline, blackboard, coordinator, tree
-└── runtime.py    Assembles tools, MCP, harness and skills
+├── cli.py        Command line (run, agent, team, ui, serve, schedule, users, budget, ...)
+└── runtime.py    Assembles tools, plugins, MCP, harness, skills and budget
 ```
 
 ```bash

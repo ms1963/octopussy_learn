@@ -227,8 +227,9 @@ The voice button uses the speech functions of your browser (Web Speech API). It 
 | `OFFLINE` with Ollama | Check `curl http://localhost:11434/api/tags` and that the model name matches exactly. |
 | Timeouts with a local model | Raise `OLLAMA_TIMEOUT` or `OCTO_LLM_TIMEOUT` (seconds; default for Ollama: 180) or use a smaller model. |
 | Ollama log shows the model process `killed` | Not enough memory: lower `OLLAMA_NUM_CTX` or use a smaller model. |
-| Answer is tag text like `<tool name="calculator">...</tool>` | Such tool calls are executed by current versions (see CHANGELOG). Update Octopussy. |
+| Answer is tag text like `<tool name="calculator">...</tool>` | Such tool calls are executed since version 2.3.0. Update Octopussy. |
 | Very slow answers with a reasoning model (muse-glimmer, qwen3) | Thinking is off by default (`OLLAMA_THINK=false`). Large models (30B) still need a lot of memory and time per answer on a laptop; try a smaller tag or raise `OLLAMA_TIMEOUT`. |
+| A scheduled task did not run | Scheduled tasks run only while `ui` or `serve` is running. Check `python3 -m octopussy.cli schedule list` (status, next run), `schedule history <name> --full` and `scheduler.timezone`. A daily task missed while Octopussy was stopped runs at its next time. |
 | `401 Unauthorized` from OpenRouter | Set `OPENROUTER_API_KEY` in the terminal that runs Octopussy. |
 | MCP warning at start | Start that server, or remove it from `octopussy.json`. Only MCP revision 2026-07-28 works. |
 | `web_search` error | DuckDuckGo is unreachable or blocks you; set `OCTO_SEARXNG_URL`. |
