@@ -7,7 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed — real systems only
+## [2.1.0] - 2027-01-01
+
+This release removes every item of the former "Known limitations" list and contains all changes of PR #2 (real systems only).
+
+### Added — former limitations removed
+- **Web UI login:** API-key login (`security.require_login`, default on) with signed HttpOnly/`SameSite=Strict` cookie, `Authorization: Bearer` / `X-API-Key` for scripts, login page, logout. Admin key from `OCTOPUSSY_ADMIN_KEY` or generated in `<data_dir>/auth/admin_key.txt`; users stored with key digests only. Roles `admin`/`user`; users see only their own sessions. New CLI `octopussy users list|add|rotate|deactivate|activate`; API `/api/login`, `/api/logout`, `/api/me`, `/api/auth/users`, `/api/budget`. `ui --host` now defaults to `127.0.0.1`.
+- **RBAC and token budgets applied:** every LLM call of web UI, CLI (`run`, `agent`, `team`), scheduler, listeners and webhook is checked and booked (`security.per_user_token_budget`, `global_token_budget`, `budget_period`; persisted in `<data_dir>/security/token_usage.json`; HTTP 429 / exit code 2 when used up; `octopussy budget`). Role `user` runs tools only up to `security.user_max_risk` without approver. `security.allowed_domains` restricts `http_request`, `web_fetch` and `web_search`.
+- **All configuration sections applied:** `system`, `memory`, `security`, `resilience` (circuit breaker, backoff with `retry_on`, rate limiter around every LLM call), `workflows` (`default_engine` react/plan_execute, iteration/plan limits, team defaults and `max_agents`), `channels`, `scheduler` in JSON and YAML; `${VAR}` / `${VAR:default}` expansion; relative paths resolved against the configuration file; invalid values stop the start.
+- **One data folder:** `data_dir` / `OCTOPUSSY_DATA_DIR` now applies to wiki tools, learned skills, agents, sessions, users, budgets, scheduler and UI state; `memory.wiki_dir` / `OCTOPUSSY_WIKI_DIR` move the wiki.
+- **Plugins loaded automatically** from `plugins_dir` (`octopussy_tools`, `octopussy_providers` selectable as `llm.provider`, `octopussy_channels`); broken plugins are skipped and reported by `doctor`. Example in `examples/plugins/`.
+- **Inbound webhook** (`channels.webhook`, default `127.0.0.1:8088`): HMAC-SHA256-signed requests are answered by the agent; optional signed forwarding to `outbound_url`.
+- **Channel listeners:** background loops answer Telegram messages and IMAP e-mails from allowed senders (`allowed_chat_ids`, `allowed_senders`; empty = nobody) and polled plugin channels. New command `octopussy serve` runs scheduler, listeners and webhook without the console; `ui` starts them too (`--no-services` to skip).
+- **Persistence:** MCP servers added in the UI (`<data_dir>/state/mcp_servers.json`, removable via `/api/mcp/servers/delete`), tool permissions (`state/tool_permissions.json`) and scheduled tasks (`scheduler/tasks.json`) survive restarts.
+- **Docker:** image contains `skills/`, `examples/`, `plugins/`, `octopussy.json`, `config.yaml`; runs as non-root; a failing `pip install` fails the build; console started with `--host 0.0.0.0` and login; unused port 8000 removed, webhook port 8088 added; compose publishes on `127.0.0.1` only and has an optional `ollama` service (profile `ollama`); `docker-compose.gpu.yml` now gives the GPU to Ollama.
+- `doctor` reports plugins and the login setting.
+- `tests/test_v21_no_limitations.py`: 27 tests with real HTTP servers for login, roles, budgets, webhook, listeners, plugins, persistence and configuration; tests now use isolated data folders.
+
+### Documentation
+- `CONFIGURATION_GUIDE.md`: "Known limitations" replaced by sections on login/users/budgets, listeners and inbound webhook, data folder, persistence, plugins and Docker; full key reference. `README.md`, `SETUP_GUIDE.md`, `SECURITY.md` updated.
+
+### Changes of PR #2 (real systems only)
+
 - **No simulator:** `octopussy/llm/local_sim.py` and the offline fallback provider are removed; `octopussy/llm/mock.py` moved to `tests/support/mock_llm.py` (tests only). Without a reachable LLM, `run`/`agent`/`team` exit with code 2 and the web UI answers HTTP 503 with a clear error (`LLMNotConfiguredError`).
 - **Provider status** (`check_provider_status`) probes the real endpoints and reports `ACTIVE`, `FALLBACK ACTIVE`, `OFFLINE` or `NOT CONFIGURED`. `OPENROUTER_API_KEY` is only used for provider `openrouter`; no implicit `OPENAI_API_KEY`. Azure adds `api-version`; AWS Bedrock uses the OpenAI-compatible endpoint; Anthropic streams real SSE.
 - **Web UI `/api/execute`** runs the guarded ReACT agent with the shared runtime (built-in, polyglot and MCP tools, skills, harness); disabled tools are denied by the tool policy. Keyword shortcuts and canned answers are gone.
@@ -17,10 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Tools and agents:** `web_search` uses SearXNG or DuckDuckGo and raises on errors; speech uses local engines (espeak-ng/espeak/pico2wave, whisper/faster-whisper, `OCTO_STT_COMMAND`) or raises `SpeechUnavailableError`; `LLMAsAJudge` fails closed; reflection returns nothing for unusable answers; `PlanAndExecuteAgent` executes steps with the guarded ReACT agent; the scheduler marks unknown actions as failed; `wiki_index` really rebuilds `INDEX.md`; the blackboard workflow no longer invents a final solution.
 - **Sessions** of the web UI are persisted in `OCTO_SESSIONS_DIR` (default `data/sessions`), without API keys.
 
-### Documentation
-- `README.md`, `SETUP_GUIDE.md` and `CONFIGURATION_GUIDE.md` rewritten against the code: removed commands, settings and examples that did not exist or returned made-up data (Google Calendar sample, Ollama container steps, `diagnose` command); added known limitations and the missing authentication of the web UI. `SECURITY.md` and `CONTRIBUTING.md` updated.
+- Documentation: `README.md`, `SETUP_GUIDE.md` and `CONFIGURATION_GUIDE.md` rewritten against the code: removed commands, settings and examples that did not exist or returned made-up data (Google Calendar sample, Ollama container steps, `diagnose` command); added known limitations and the missing authentication of the web UI. `SECURITY.md` and `CONTRIBUTING.md` updated.
 
-### Added
 - `tests/test_real_only.py`: guards for the rules above (webhook with signature, MCP connect over stdio, fail-closed judge, session persistence, no simulator modules).
 
 ## [2.0.0] - 2027-01-01
@@ -70,6 +89,7 @@ First public release of the Octopussy Agentic AI Platform on GitHub
 - Repository files: MIT `LICENSE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`,
   `.gitignore`, `.editorconfig`, issue and pull request templates.
 
-[Unreleased]: https://github.com/ms1963/octopussy_learn/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/ms1963/octopussy_learn/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/ms1963/octopussy_learn/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/ms1963/octopussy_learn/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/ms1963/octopussy_learn/releases/tag/v1.0.0

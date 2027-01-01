@@ -52,7 +52,9 @@ python3 -m octopussy.cli run "What is 17 * 23? Use the calculator."
 python3 -m octopussy.cli ui --host 127.0.0.1
 ```
 
-Open **`http://localhost:8080`**. The web UI has no login; without `--host 127.0.0.1` it is reachable from your whole network.
+Open **`http://localhost:8080`** and sign in with the admin key from `data/auth/admin_key.txt` (written on the first start) or the value of `OCTOPUSSY_ADMIN_KEY`. More users: `python3 -m octopussy.cli users add <name> [--role admin]`.
+
+To answer Telegram, e-mail or inbound webhooks without the console, run `python3 -m octopussy.cli serve` (see section 9 of the configuration guide).
 
 The shipped `octopussy.json` also lists two MCP servers. The second one (`remote-tools-service`, `http://127.0.0.1:8765/mcp`) is only reachable if you start it; otherwise you see a warning and can ignore or remove it:
 
@@ -68,32 +70,34 @@ Set `OCTOPUSSY_MCP_TOKEN` to the same value in the terminal that runs Octopussy.
 
 ## 3. Docker
 
-The image contains the platform code only. It does **not** contain an LLM, `octopussy.json`, the bundled `skills/` or `examples/`, so inside the container the built-in defaults apply (primary `openrouter`, fallback `ollama` with `gemma4:12b`).
+The image contains the program, the bundled `skills/`, `examples/`, the `plugins/` folder, `octopussy.json` and `config.yaml`. It runs as a non-root user; runtime data is kept in the volume `/app/data`.
 
-Ollama is **not** part of the compose files. Run it on the host.
-
-1. Create `docker-compose.override.yml` to choose the model:
+1. Set an admin key (otherwise one is generated in the volume, see step 4):
+   ```bash
+   export OCTOPUSSY_ADMIN_KEY=$(python3 -c "import secrets; print(secrets.token_urlsafe(24))")
+   ```
+2. Choose the LLM. For OpenRouter: `export OPENROUTER_API_KEY=...`. For a local model use the Ollama container of the compose file and create `docker-compose.override.yml`:
    ```yaml
    services:
      octopussy:
        environment:
          - OCTO_LLM_PROVIDER=ollama
          - OCTO_LLM_MODEL=qwen2.5:3b
-       extra_hosts:
-         - "host.docker.internal:host-gateway"
    ```
-   For OpenRouter you only need `export OPENROUTER_API_KEY=...` before starting.
-2. Start:
+3. Start:
    ```bash
-   docker compose up -d --build
+   docker compose up -d --build                      # OpenRouter or an Ollama on the host
+   docker compose --profile ollama up -d --build     # with the Ollama container
+   docker compose exec ollama ollama pull qwen2.5:3b
    ```
-3. Open `http://localhost:8080`.
+4. Open `http://localhost:8080` and sign in. A generated key is shown by `docker compose exec octopussy cat /app/data/auth/admin_key.txt`.
 
 Notes:
-- **Linux:** the host's Ollama must accept connections from the container, for example `OLLAMA_HOST=0.0.0.0 ollama serve`. Protect port 11434 with your firewall.
-- **GPU:** `docker-compose.gpu.yml` gives the Octopussy container access to an NVIDIA GPU. Octopussy itself does not run models, so this does not speed up a host Ollama. When you pass files with `-f`, the override file must be listed explicitly.
-- Port 8000 is published by the compose files, but nothing listens on it: the container starts only the web UI.
-- The web UI has no login. To limit it to your own machine, change the port mapping to `"127.0.0.1:8080:8080"` in `docker-compose.yml`.
+- The console listens on all interfaces inside the container, but compose publishes it only on `127.0.0.1:8080`. Publish it on other interfaces only behind a TLS reverse proxy.
+- Port `8088` is the inbound webhook. It starts when `OCTO_WEBHOOK_ENABLED=true` and `OCTO_WEBHOOK_SECRET` are set.
+- Ollama on the host: `OLLAMA_BASE_URL=http://host.docker.internal:11434`; on Linux the host's Ollama must accept connections from the container (`OLLAMA_HOST=0.0.0.0 ollama serve`, protect port 11434 with your firewall).
+- **GPU:** `docker compose -f docker-compose.yml -f docker-compose.gpu.yml --profile ollama up -d` gives the Ollama container an NVIDIA GPU (needs the NVIDIA Container Toolkit). When you pass files with `-f`, list an override file explicitly as well.
+- Your own plugins: put them into `./plugins`; the folder is mounted read-only.
 
 ---
 
@@ -120,8 +124,9 @@ Clicking the card cycles through `ENABLED`, `BYPASS` and `UNAVAILABLE`. With `EN
 
 ### Tools, MCP servers, channels
 
-- The tool policy panel disables tools for the whole server until restart.
-- An MCP server added in the UI is connected immediately. If that fails, it is not added. It is not written to `octopussy.json`, so it is gone after a restart.
+- The tool policy panel (admins) disables tools for the whole server. The setting is saved in `data/state/tool_permissions.json` and survives a restart.
+- An MCP server added in the UI (admins) is connected immediately. If that fails, it is not added. Added servers are saved in `data/state/mcp_servers.json` and connected again after a restart; remove one with `POST /api/mcp/servers/delete`.
+- Scheduled tasks are saved in `data/scheduler/tasks.json` and survive a restart.
 - Channels are configured with environment variables (see the configuration guide) or in the adapters panel.
 
 ### Sessions
