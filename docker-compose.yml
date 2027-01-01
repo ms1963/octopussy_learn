@@ -24,6 +24,8 @@ services:
     volumes:
       - octopussy-data:/app/data
       - ./plugins:/app/plugins:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # reach an Ollama server on the Linux host
 
   ollama:
     image: ollama/ollama:latest

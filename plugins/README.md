@@ -1,7 +1,7 @@
 # plugins/
 
 Python files in this folder are loaded automatically when Octopussy starts
-(`octopussy ui`, `serve`, `run`, `agent`, `team`, `mcp`). Set `plugins_enabled: false`
+(`octopussy ui`, `serve`, `run`, `agent`, `team`). Set `plugins_enabled: false`
 to switch this off, or `plugins_dir` / `OCTOPUSSY_PLUGINS_DIR` to use another folder.
 
 A plugin file may export:

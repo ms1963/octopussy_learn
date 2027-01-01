@@ -322,8 +322,12 @@ def _run_agent(cfg, task, attachments=None, allowed=None, learning=True, max_ite
         if rt.learner is not None and hasattr(agent, "learner"):
             agent.learner = rt.learner
         agent.add_listener(_print_activity("octopussy"))
+        from octopussy.security.token_budget import TokenBudgetExceededError
         try:
             answer = agent.run(task, attachments=attachments)
+        except TokenBudgetExceededError as e:
+            print(f"[!] {e}")
+            return 2
         except Exception as e:
             print(f"[!] Agent run failed: {e}")
             return 1
