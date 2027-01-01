@@ -10,7 +10,7 @@ Welcome to **Octopussy**! This guide explains what the system does and how to se
 
 I developed Octopussy to have a **basic Agentic AI platform in Python for teaching people about Agentic AI**.
 
-- **A teaching platform, not a feature-complete product:** Octopussy does not contain all Agentic AI features. More comprehensive platforms such as [Mercury Agent](https://github.com/ms1963/mercury_agent) offer a much broader feature set.
+- **A teaching platform, not a feature-complete product:** Octopussy does not contain all Agentic AI features. More comprehensive platforms such as [Mercury Agent](https://github.com/ms1963/Mercury-Agent-featuring-Jev) offer a much broader feature set.
 - **A base for more complex platforms:** Octopussy is meant as a foundation for building more complex Agentic AI platforms. Just take the existing code and extend it, without needing to start from scratch.
 
 ---
@@ -49,29 +49,35 @@ Octopussy contains no simulator, no mock provider and no canned answers outside 
 
 ---
 
-## 3. Quick Setup (3 Steps)
+## 3. Quick Setup
 
-### Step 1: Unzip the Archive
-Unpack `octopussy.zip` into any folder on your computer:
+### Step 1: Get the code
 ```bash
-unzip octopussy.zip
-cd octopussy
+git clone https://github.com/ms1963/octopussy_learn.git
+cd octopussy_learn
+```
+Run all commands from this folder: data, config and tool paths are relative to it.
+
+### Step 2: Create a virtual environment and install the optional packages
+```bash
+python3 -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt  # requests and PyYAML; the core also runs without them
 ```
 
-### Step 2: (Optional) Create a Virtual Environment
+### Step 3: Connect a real LLM (pick one)
 ```bash
-python3 -m venv venv
-# On Linux / macOS:
-source venv/bin/activate
-# On Windows:
-venv\Scripts\activate
-```
+# Local, free: install Ollama (https://ollama.com/download), then
+ollama pull qwen2.5:3b
+export OCTO_LLM_PROVIDER=ollama OCTO_LLM_MODEL=qwen2.5:3b
 
-### Step 3: Install Dependencies
-```bash
-pip install -r requirements.txt
+# Or cloud, via OpenRouter
+export OPENROUTER_API_KEY="sk-or-..."
+export OCTO_LLM_PROVIDER=openrouter OCTO_LLM_MODEL=openai/gpt-4o-mini
 ```
-*(If you do not have PyYAML installed, `pip install pyyaml` is all you need for core features.)*
+Check the connection with `python3 -m octopussy.cli doctor`.
+
+`qwen2.5:3b` is small enough for a CPU. It calls tools, but it is slow there and its answers are often weak. Use a larger model for real work. All other providers are described in [CONFIGURATION_GUIDE.md](CONFIGURATION_GUIDE.md).
 
 ---
 
@@ -86,9 +92,11 @@ Now open your web browser and go to:
 👉 **`http://localhost:8080`**
 
 From this dashboard, you can:
-- Type natural questions or instructions in the prompt box.
-- Click the quick-preset buttons (Calculations, Wiki Synthesis, Self-Diagnostics).
-- View live thinking streams, reflex actions, and responses.
+- Type questions or instructions in the prompt box.
+- Click the preset buttons.
+- Follow the agent's steps, tool calls and answers.
+
+> **Security:** the web UI has **no login** and listens on all network interfaces by default. Anyone who can reach the port can use your LLM key and your tools. On a shared network start it with `--host 127.0.0.1`.
 
 To use a different port (e.g. 9000):
 ```bash
@@ -98,17 +106,14 @@ python3 -m octopussy.cli ui --port 9000
 ---
 
 ### Option B: Run Tasks Directly in the Terminal
-Run one-off tasks straight from your command line:
+Every task goes to the configured LLM, which decides which tools to use:
 ```bash
-# Calculate math
-python3 -m octopussy.cli run calc 42 * 10 + 8
-
-# Write a knowledge page to the Karpathy Wiki
-python3 -m octopussy.cli run "wiki write Architecture Patterns for autonomous agent collaboration"
-
-# Search the knowledge base
-python3 -m octopussy.cli run "wiki search Architecture"
+python3 -m octopussy.cli run "What is 42 * 10 + 8? Use the calculator."
+python3 -m octopussy.cli run "Write a wiki page about agent collaboration patterns"
+python3 -m octopussy.cli run "Search the wiki for Architecture"
+python3 -m octopussy.cli run -a notes.txt "Summarize the attached file"
 ```
+`run` does not learn skills; `agent` (below) does.
 
 ---
 
@@ -131,7 +136,7 @@ Examples: `examples/polyglot_tools/` (Python, Node.js, Bash, C).
 **Run the ReACT agent.** The agent sends name, description and input schema of every tool to the model (in the MCP `tools/list` format). Tool calls are parsed safely, even when arguments contain brackets, commas or code:
 ```bash
 python3 -m octopussy.cli agent "Turn 'Hello, World (2026)!' into a slug"
-python3 -m octopussy.cli agent --allow shell "..."   # pre-approve one dangerous tool
+python3 -m octopussy.cli agent --allow calculator,file_read "..."   # restrict the run to these tools
 ```
 
 **Skills (agentskills.io).** Skills live in `skills/<name>/SKILL.md`. Self-learned skills wait in quarantine until approved:
@@ -167,29 +172,32 @@ python3 -m octopussy.cli self-diagnose
 ---
 
 ### Option E: Run the Automated Test Suite
-To verify that everything works 100%:
+The tests use test doubles for the LLM, so they need no model or API key. They check the code, not your providers:
 ```bash
 python3 -m unittest discover -s tests -p "test_*.py"
 ```
 
 ---
 
-## 5. Configuration (Optional)
+## 5. Configuration
 
-Octopussy reads these environment variables (an LLM is required; channels are optional):
+Settings come from `octopussy.json` (or `-c <file>`), and environment variables override the file. The most important variables:
 
 | Setting | Environment Variable | Default | Purpose |
 |---|---|---|---|
-| **Data Directory** | `OCTOPUSSY_DATA_DIR` | `./data` | Where Wiki and Memory files are saved |
-| **OpenRouter Key** | `OPENROUTER_API_KEY` | *(empty)* | For OpenRouter cloud LLM models |
-| **Ollama URL** | `OLLAMA_BASE_URL` | `http://localhost:11434` | For local Ollama models |
-| **LLM provider / model** | `OCTO_LLM_PROVIDER`, `OCTO_LLM_MODEL`, `OCTO_LLM_API_KEY` | `openrouter`, `gpt-4o-mini` | Primary LLM (`OPENROUTER_API_KEY` is used only for provider `openrouter`) |
-| **Telegram Bot** | `TELEGRAM_BOT_TOKEN` | *(empty)* | For Telegram chat integration |
-| **E-mail** | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `IMAP_HOST` | *(empty)* | Real SMTP/IMAP channel |
-| **Webhook** | `OCTO_WEBHOOK_URL`, `OCTO_WEBHOOK_SECRET` | *(empty)* | HTTP POST channel, HMAC-SHA256 signed with the secret |
-| **Jev** | `OCTO_JEV_API_KEY` (or `OPENROUTER_API_KEY`), `OCTO_JEV_MODEL` | `typesafe/jev-1.16` | Optional routing hint via OpenRouter Decisions API |
-| **Sessions** | `OCTO_SESSIONS_DIR` | `data/sessions` | Web UI sessions are stored here (without API keys) |
-| **UI Port** | `OCTOPUSSY_PORT` | `8080` | Default web port |
+| **LLM provider / model** | `OCTO_LLM_PROVIDER`, `OCTO_LLM_MODEL` | from `octopussy.json` (`openrouter`, `gpt-4o-mini`) | Primary LLM |
+| **LLM key / URL** | `OCTO_LLM_API_KEY`, `OCTO_LLM_BASE_URL` | *(provider default)* | For any provider |
+| **OpenRouter key** | `OPENROUTER_API_KEY` | *(empty)* | Used only for OpenRouter and Jev |
+| **Ollama URL** | `OLLAMA_BASE_URL` | `http://localhost:11434` | Local Ollama |
+| **Fallback** | `OCTO_FALLBACK_PROVIDER`, `OCTO_FALLBACK_MODEL` | `ollama`, `ollama/gemma4:12b` | Second real provider |
+| **Telegram Bot** | `TELEGRAM_BOT_TOKEN` | *(empty)* | Telegram channel |
+| **E-mail** | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `IMAP_HOST` | *(empty)* | SMTP/IMAP channel |
+| **Webhook** | `OCTO_WEBHOOK_URL`, `OCTO_WEBHOOK_SECRET` | *(empty)* | Outbound POST, HMAC-SHA256 signed |
+| **Jev** | `OCTO_JEV_API_KEY` (or `OPENROUTER_API_KEY`), `OCTO_JEV_ENABLED` | enabled | Optional routing hint |
+| **Web search** | `OCTO_SEARXNG_URL` | DuckDuckGo | Your own SearXNG instance |
+| **Sessions** | `OCTO_SESSIONS_DIR` | `data/sessions` | Web UI sessions (without API keys) |
+
+The UI port is set with `ui --port`. The full reference is in [CONFIGURATION_GUIDE.md](CONFIGURATION_GUIDE.md), Docker is covered in [SETUP_GUIDE.md](SETUP_GUIDE.md).
 
 ---
 
@@ -199,8 +207,9 @@ Octopussy reads these environment variables (an LLM is required; channels are op
 octopussy/
 ├── octopussy/             # Core platform code
 │   ├── agents/            # ReACT, Plan-and-Execute, Reflection, Judge
-│   ├── channels/          # Email, Telegram, Gateway
-│   ├── config/            # System settings
+│   ├── channels/          # E-mail, Telegram, webhook gateway
+│   ├── config.py          # Configuration loader
+│   ├── config/            # Package that re-exports config.py
 │   ├── doctor/            # Self-diagnosis and repair engine
 │   ├── efficiency/        # Tiered cache, Event bus
 │   ├── help/              # Built-in manual

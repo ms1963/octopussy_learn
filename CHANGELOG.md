@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Tools and agents:** `web_search` uses SearXNG or DuckDuckGo and raises on errors; speech uses local engines (espeak-ng/espeak/pico2wave, whisper/faster-whisper, `OCTO_STT_COMMAND`) or raises `SpeechUnavailableError`; `LLMAsAJudge` fails closed; reflection returns nothing for unusable answers; `PlanAndExecuteAgent` executes steps with the guarded ReACT agent; the scheduler marks unknown actions as failed; `wiki_index` really rebuilds `INDEX.md`; the blackboard workflow no longer invents a final solution.
 - **Sessions** of the web UI are persisted in `OCTO_SESSIONS_DIR` (default `data/sessions`), without API keys.
 
+### Documentation
+- `README.md`, `SETUP_GUIDE.md` and `CONFIGURATION_GUIDE.md` rewritten against the code: removed commands, settings and examples that did not exist or returned made-up data (Google Calendar sample, Ollama container steps, `diagnose` command); added known limitations and the missing authentication of the web UI. `SECURITY.md` and `CONTRIBUTING.md` updated.
+
 ### Added
 - `tests/test_real_only.py`: guards for the rules above (webhook with signature, MCP connect over stdio, fail-closed judge, session persistence, no simulator modules).
 
