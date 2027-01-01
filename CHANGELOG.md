@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2027-01-01
+
+All shipped sample configurations work again; retired model ids are gone from code and samples.
+
+### Fixed
+- Sample configurations (`octopussy*.json`, `config.yaml`, `examples/llm_configs/`): retired or deprecated model ids replaced, keys without effect removed, API keys only as `${VAR}` references.
+- `llm.temperature` and `llm.max_tokens` of the configuration are now applied.
+- OpenAI-compatible providers retry with `max_completion_tokens` (or without a rejected parameter) after HTTP 400.
+- Ollama: prompts are no longer cut to Ollama's small default context (`num_ctx` 16384, override with `OLLAMA_NUM_CTX`); `max_tokens` is sent as `num_predict`.
+- stdio MCP servers start in the folder of the config file (new key `cwd`) and `python`/`python3` use the running interpreter.
+
+### Added
+- Unknown or ineffective configuration keys and literal secrets are reported as warnings.
+
+### Changed
+- Current model ids everywhere: code defaults, `configure-llm` provider menus and web UI provider presets (OpenRouter `openai/gpt-5.4-mini`, OpenAI `gpt-6-luna`, Anthropic `claude-sonnet-5-6`, Groq `openai/gpt-oss-120b`, Gemini `gemini-3.8-flash`, Azure: your deployment name, Bedrock `openai.gpt-oss-120b-1:0`). OpenAI's `gpt-4o`/`gpt-4o-mini` are shut down on 2027-01-14.
+- A configuration without `llm.model` uses the default model of its provider instead of `gpt-4o-mini` for every provider.
+- Test of a forged login cookie no longer fails by chance (fixed suffix "abc" could match the real signature).
+- Sample configurations allow 100000 tokens per user (was 25000, used up after a few runs).
+- Renamed samples: `octopussy_openrouter_gpt4o_mini_{jev,nojev}.json` → `octopussy_openrouter_{jev,nojev}.json`, `6_openai_gpt4o_to_groq.json` → `6_openai_to_groq.json`.
+
 ## [2.1.0] - 2027-01-01
 
 This release removes every item of the former "Known limitations" list and contains all changes of PR #2 (real systems only).

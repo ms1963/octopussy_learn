@@ -9,10 +9,22 @@ from octopussy.utils import yaml
 logger = logging.getLogger("octopussy.config")
 
 
+def _default_model(provider: str) -> str:
+    """Current default model of a provider (used when the configuration names none)."""
+    try:
+        from octopussy.llm.configurator import SUPPORTED_PROVIDERS
+        profile = SUPPORTED_PROVIDERS.get(provider)
+        if profile:
+            return profile.default_model
+    except Exception:
+        pass
+    return "openai/gpt-5.4-mini"
+
+
 @dataclass
 class LLMConfig:
     provider: str = "openrouter"
-    model: str = "gpt-4o-mini"
+    model: str = "openai/gpt-5.4-mini"
     base_url: Optional[str] = "https://openrouter.ai/api/v1"
     api_key: Optional[str] = None
     fallback_provider: Optional[str] = "ollama"
@@ -73,6 +85,7 @@ class MCPServerConfig:
     env: Dict[str, str] = field(default_factory=dict)
     timeout: int = 30
     auth_token_env: Optional[str] = None  # name of the env var holding the bearer token
+    cwd: Optional[str] = None             # working folder of a stdio server (default: folder of the config file)
 
     def __post_init__(self):
         self.transport = _mcp_transport(self.transport)
@@ -274,6 +287,8 @@ class OctopussyConfig:
                     data = json.loads(content)
                 except Exception:
                     data = yaml.safe_load(content) or {}
+                for problem in check_config_data(data):
+                    logger.warning("%s: %s", path, problem)
                 data = expand_env(data)
                 source = os.path.abspath(path)
                 logger.info(f"Loaded Octopussy configuration from {path}")
@@ -305,7 +320,7 @@ class OctopussyConfig:
             base_url = file_base_url
         base_url = os.getenv("OCTO_LLM_BASE_URL", base_url)
 
-        model = os.getenv("OCTO_LLM_MODEL", llm_data.get("model", "gpt-4o-mini"))
+        model = os.getenv("OCTO_LLM_MODEL", llm_data.get("model")) or _default_model(provider)
         # A provider-specific key (e.g. OPENROUTER_API_KEY) must never be sent to another vendor.
         api_key = os.getenv("OCTO_LLM_API_KEY", llm_data.get("api_key"))
         if provider == "openrouter" and os.getenv("OPENROUTER_API_KEY"):
@@ -356,6 +371,7 @@ class OctopussyConfig:
         )
 
         # 3. Parse MCP 2.0 section
+        base_dir = os.path.dirname(os.path.abspath(source)) if source else os.getcwd()
         mcp_data = data.get("mcp", {})
         mcp_servers = []
         for s in mcp_data.get("servers", []):
@@ -368,6 +384,7 @@ class OctopussyConfig:
                 env=s.get("env", {}),
                 timeout=s.get("timeout", 30),
                 auth_token_env=s.get("auth_token_env"),
+                cwd=os.path.normpath(os.path.join(base_dir, os.path.expanduser(str(s.get("cwd") or ".")))),
             ))
 
         mcp_cfg = MCPConfig(
@@ -501,7 +518,6 @@ class OctopussyConfig:
             allowed_domains=_str_list(se.get("allowed_domains")),
         )
 
-        base_dir = os.path.dirname(source) if source else os.getcwd()
         return cls(
             llm=llm_cfg,
             jev=jev_cfg,
@@ -528,6 +544,153 @@ class OctopussyConfig:
 
 AGENT_ENGINES = ("react", "plan_execute")
 BUDGET_PERIODS = ("daily", "monthly", "total")
+
+# -- configuration check --------------------------------------------------------
+# Every key OctopussyConfig.load() reads. None = scalar or list value, a dict = nested section,
+# ANY = free-form mapping (e.g. environment variables of an MCP server).
+ANY = "*"
+_ROOT_KEYS = {k: None for k in ("plugins_dir", "plugins_enabled", "wiki_dir", "data_dir", "tools_dirs",
+                                "skills_dirs", "log_level", "subagent_limit")}
+_MCP_SERVER = {k: None for k in ("name", "transport", "command", "url", "protocol_version", "timeout",
+                                 "auth_token_env", "cwd")}
+_MCP_SERVER["env"] = ANY
+CONFIG_SCHEMA: Dict[str, Any] = {
+    **_ROOT_KEYS,
+    "system": dict(_ROOT_KEYS),
+    "llm": {k: None for k in ("provider", "model", "base_url", "api_key", "fallback_provider", "fallback_model",
+                              "fallback_base_url", "fallback_api_key", "temperature", "max_tokens",
+                              "fallback_models")},
+    "jev": {k: None for k in ("enabled", "base_url", "model", "api_key_env", "timeout")},
+    "mcp": {"enabled": None, "protocol_version": None, "servers": [_MCP_SERVER]},
+    "harness": {k: None for k in ("max_risk", "deny_tools", "max_tool_calls", "max_output_chars")},
+    "learning": {k: None for k in ("enabled", "auto_approve", "allow_scripts")},
+    "resilience": {
+        "circuit_breaker": {k: None for k in ("failure_threshold", "recovery_time", "expected_exceptions")},
+        "backoff": {k: None for k in ("max_retries", "base_delay", "max_delay", "exponential_factor", "jitter",
+                                      "retry_on")},
+        "rate_limiter": {k: None for k in ("max_requests", "window_seconds")},
+    },
+    "memory": {"wiki_dir": None, "auto_synthesis": None, "max_turns": None, "sessions_dir": None,
+               "working_memory": {"max_turns": None}, "wiki": {"root_path": None}},
+    "workflows": {**{k: None for k in ("default_engine", "max_iterations", "max_plan_steps", "max_agents",
+                                       "parallel_workers", "max_rounds", "max_delegations", "max_seconds")},
+                  "coordinator": {"parallel_workers": None}},
+    "channels": {
+        "webhook": {k: None for k in ("enabled", "bind_host", "port", "path", "secret", "outbound_url")},
+        "telegram": {k: None for k in ("enabled", "bot_token", "poll_interval", "allowed_chat_ids")},
+        "email": {k: None for k in ("enabled", "smtp_host", "smtp_port", "imap_host", "imap_port", "username",
+                                    "password", "from_addr", "poll_interval", "allowed_senders")},
+        "poll_adapters": None,
+    },
+    "scheduler": {k: None for k in ("enabled", "engine_enabled", "persistence_path", "tick_interval")},
+    "security": {k: None for k in ("require_login", "secret_key", "session_hours", "enforce_rbac", "user_max_risk",
+                                   "per_user_token_budget", "token_budget_default", "global_token_budget",
+                                   "token_budget_global", "budget_period", "redact_pii", "redact_pii_and_secrets",
+                                   "max_input_chars", "allowed_domains", "enable_guardrails")},
+}
+# Keys that are read but have no effect any more.
+_NO_EFFECT_KEYS = {
+    "jev.mode": "Jev only gives a routing hint; the key has no effect",
+    "jev.confidence_threshold": "no effect", "jev.temperature_scaling": "no effect",
+    "jev.calibration_window": "no effect", "jev.fast_path_intents": "no effect",
+    "security.enable_guardrails": "guardrails are always on",
+}
+# Fields that hold secrets: a literal value there is committed to the file.
+_SECRET_FIELDS = ("llm.api_key", "llm.fallback_api_key", "channels.webhook.secret", "channels.telegram.bot_token",
+                  "channels.email.password", "security.secret_key")
+
+
+def check_config_data(data: Any) -> List[str]:
+    """
+    Problems of a parsed configuration (before ${VAR} expansion): keys Octopussy does not read,
+    keys without effect, literal secrets, unknown LLM providers and MCP transports.
+    An empty list means every key in the file is used.
+    """
+    problems: List[str] = []
+    if not isinstance(data, dict):
+        return ["the file does not contain a mapping (JSON object / YAML mapping)"]
+
+    def walk(node: Any, schema: Any, path: str) -> None:
+        if schema is ANY or not isinstance(node, dict):
+            return
+        for key, value in node.items():
+            p = f"{path}.{key}" if path else str(key)
+            if p in _NO_EFFECT_KEYS:
+                problems.append(f"{p}: {_NO_EFFECT_KEYS[p]}")
+                continue
+            if key not in schema:
+                problems.append(f"{p}: unknown key (ignored)")
+                continue
+            sub = schema[key]
+            if isinstance(sub, list):
+                for i, item in enumerate(value or []):
+                    walk(item, sub[0], f"{p}[{i}]")
+            elif isinstance(sub, dict) or sub is ANY:
+                if value is not None and not isinstance(value, dict):
+                    problems.append(f"{p}: must be a section (mapping)")
+                else:
+                    walk(value or {}, sub, p)
+
+    walk(data, CONFIG_SCHEMA, "")
+    for dotted in _SECRET_FIELDS:
+        node: Any = data
+        for part in dotted.split("."):
+            node = node.get(part) if isinstance(node, dict) else None
+        if isinstance(node, str) and node.strip() and not _ENV_REF.fullmatch(node.strip()):
+            problems.append(f"{dotted}: literal secret in the file; use \"${{ENV_VAR}}\" instead")
+    llm = _section(data, "llm")
+    try:
+        from octopussy.llm.configurator import LLMConfigurator
+        for key in ("provider", "fallback_provider"):
+            name = llm.get(key)
+            if name and not _ENV_REF.search(str(name)) and LLMConfigurator.get_provider_profile(str(name)) is None:
+                problems.append(f"llm.{key}: unknown provider '{name}' (a plugin may register it)")
+    except Exception:                          # pragma: no cover - configurator import problems
+        pass
+    for i, srv in enumerate(_section(data, "mcp").get("servers") or []):
+        if not isinstance(srv, dict):
+            problems.append(f"mcp.servers[{i}]: must be a mapping")
+            continue
+        try:
+            t = _mcp_transport(srv.get("transport"))
+        except ValueError as e:
+            problems.append(f"mcp.servers[{i}]: {e}")
+            continue
+        if t == "stdio" and not srv.get("command"):
+            problems.append(f"mcp.servers[{i}]: stdio server needs 'command'")
+        if t == "http" and not srv.get("url"):
+            problems.append(f"mcp.servers[{i}]: http server needs 'url'")
+    return problems
+
+
+def read_config_file(path: str) -> Any:
+    """Parse a JSON or YAML configuration file without expanding ${VAR} references."""
+    with open(path, "r", encoding="utf-8") as f:
+        content = f.read()
+    try:
+        return json.loads(content)
+    except Exception:
+        return yaml.safe_load(content) or {}
+
+
+def check_config_file(path: str) -> List[str]:
+    """check_config_data() for a file, plus whether the loader accepts it."""
+    try:
+        data = read_config_file(path)
+    except Exception as e:
+        return [f"cannot be parsed: {e}"]
+    problems = check_config_data(data)
+    previous = logger.disabled
+    logger.disabled = True                     # the problems are returned, not logged twice
+    try:
+        OctopussyConfig.load(path)
+    except Exception as e:
+        problems.append(f"rejected by the loader: {e}")
+    finally:
+        logger.disabled = previous
+    return problems
+
+
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::([^}]*))?\}")
 
 

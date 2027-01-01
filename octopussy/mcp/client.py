@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -87,6 +88,7 @@ class MCPClient:
         elicitation_handler: Optional[ElicitHandler] = None,
         sampling_handler: Optional[SamplingHandler] = None,
         server_name: Optional[str] = None,
+        cwd: Optional[str] = None,
     ):
         if not endpoint_url and not command:
             raise ValueError("MCPClient needs endpoint_url (Streamable HTTP) or command (stdio)")
@@ -102,6 +104,7 @@ class MCPClient:
         self.roots = roots if roots is not None else []
         self.timeout = timeout
         self.env = dict(env or {})
+        self.cwd = cwd
         self.elicitation_handler = elicitation_handler
         self.sampling_handler = sampling_handler
         self.server_name = server_name or (urlparse_host(endpoint_url) if endpoint_url else
@@ -179,7 +182,7 @@ class MCPClient:
         if self._proc is None or self._proc.poll() is not None:
             env = {**os.environ, **self.env}
             self._proc = subprocess.Popen(
-                self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                _portable_command(self.command), cwd=self.cwd or None, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8", env=env, bufsize=1,
             )
         return self._proc
@@ -392,6 +395,13 @@ class MCPClient:
         self.close()
 
 
+def _portable_command(command: List[str]) -> List[str]:
+    """'python' / 'python3' as the program means the interpreter running Octopussy (venv, Windows)."""
+    if command and command[0] in ("python", "python3") and sys.executable:
+        return [sys.executable] + list(command[1:])
+    return list(command)
+
+
 def urlparse_host(url: str) -> str:
     from urllib.parse import urlparse
     return urlparse(url).hostname or "remote"
@@ -404,7 +414,7 @@ def client_from_config(server_cfg) -> MCPClient:
         return MCPClient(endpoint_url=server_cfg.url, auth_token=token, timeout=server_cfg.timeout,
                          server_name=server_cfg.name)
     return MCPClient(command=server_cfg.command, env=server_cfg.env, timeout=server_cfg.timeout,
-                     server_name=server_cfg.name)
+                     server_name=server_cfg.name, cwd=getattr(server_cfg, "cwd", None))
 
 
 __all__ = ["MCPClient", "MCPError", "client_from_config", "MCP_2026_PROTOCOL_VERSION"]

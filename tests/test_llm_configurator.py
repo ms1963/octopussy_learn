@@ -22,7 +22,7 @@ class TestLLMConfigurator(unittest.TestCase):
     def test_build_config_defaults(self):
         cfg = LLMConfigurator.build_config("openai", fallback_provider="ollama")
         self.assertEqual(cfg["llm"]["provider"], "openai")
-        self.assertEqual(cfg["llm"]["model"], "gpt-4o")
+        self.assertEqual(cfg["llm"]["model"], "gpt-6-luna")
         self.assertEqual(cfg["llm"]["fallback_provider"], "ollama")
         self.assertEqual(cfg["llm"]["fallback_model"], "llama3.1:8b")
         self.assertTrue(cfg["jev"]["enabled"])

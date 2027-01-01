@@ -73,7 +73,7 @@ export OCTO_LLM_PROVIDER=ollama OCTO_LLM_MODEL=qwen2.5:3b
 
 # Or cloud, via OpenRouter
 export OPENROUTER_API_KEY="sk-or-..."
-export OCTO_LLM_PROVIDER=openrouter OCTO_LLM_MODEL=openai/gpt-4o-mini
+export OCTO_LLM_PROVIDER=openrouter OCTO_LLM_MODEL=openai/gpt-5.4-mini
 ```
 Check the connection with `python3 -m octopussy.cli doctor`.
 
@@ -185,7 +185,7 @@ Settings come from `octopussy.json` (or `-c <file>`), and environment variables 
 
 | Setting | Environment Variable | Default | Purpose |
 |---|---|---|---|
-| **LLM provider / model** | `OCTO_LLM_PROVIDER`, `OCTO_LLM_MODEL` | from `octopussy.json` (`openrouter`, `gpt-4o-mini`) | Primary LLM |
+| **LLM provider / model** | `OCTO_LLM_PROVIDER`, `OCTO_LLM_MODEL` | from `octopussy.json` (`openrouter`, `openai/gpt-5.4-mini`) | Primary LLM |
 | **LLM key / URL** | `OCTO_LLM_API_KEY`, `OCTO_LLM_BASE_URL` | *(provider default)* | For any provider |
 | **OpenRouter key** | `OPENROUTER_API_KEY` | *(empty)* | Used only for OpenRouter and Jev |
 | **Ollama URL** | `OLLAMA_BASE_URL` | `http://localhost:11434` | Local Ollama |

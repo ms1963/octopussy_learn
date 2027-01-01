@@ -1,0 +1,51 @@
+{
+  "data_dir": "data",
+  "plugins_dir": "plugins",
+  "log_level": "INFO",
+  "llm": {
+    "provider": "openrouter",
+    "model": "openai/gpt-5.4-mini",
+    "base_url": "https://openrouter.ai/api/v1",
+    "api_key": "${OPENROUTER_API_KEY}",
+    "fallback_provider": "ollama",
+    "fallback_model": "llama3.1:8b",
+    "fallback_base_url": "http://localhost:11434",
+    "temperature": 0.7,
+    "max_tokens": 2048
+  },
+  "jev": {
+    "enabled": false
+  },
+  "mcp": {
+    "enabled": true,
+    "servers": [
+      {
+        "name": "polyglot-examples",
+        "transport": "stdio",
+        "command": [
+          "python3",
+          "-m",
+          "octopussy.mcp",
+          "--tools-dir",
+          "examples/polyglot_tools"
+        ],
+        "timeout": 30,
+        "cwd": "."
+      }
+    ]
+  },
+  "memory": {
+    "auto_synthesis": true
+  },
+  "security": {
+    "require_login": true,
+    "session_hours": 12,
+    "enforce_rbac": true,
+    "user_max_risk": "moderate",
+    "per_user_token_budget": 100000,
+    "global_token_budget": 500000,
+    "budget_period": "monthly",
+    "redact_pii": true,
+    "allowed_domains": []
+  }
+}

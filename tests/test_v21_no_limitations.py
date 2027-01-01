@@ -187,8 +187,9 @@ class TestWebConsoleLogin(unittest.TestCase):
         status, _, body = _http("GET", self.base + "/", headers={"Cookie": token_cookie})
         self.assertIn("Octopussy Agentic AI Platform", body)
         # Forged cookie is refused.
-        self.assertEqual(_http("GET", self.base + "/api/me",
-                               headers={"Cookie": token_cookie[:-3] + "abc"})[0], 401)
+        # Change the last signature character to a different hex digit (a fixed suffix could equal the real one).
+        forged = token_cookie[:-1] + ("0" if token_cookie[-1] != "0" else "1")
+        self.assertEqual(_http("GET", self.base + "/api/me", headers={"Cookie": forged})[0], 401)
         status, headers, _ = _http("POST", self.base + "/api/logout")
         self.assertIn("Max-Age=0", headers.get("Set-Cookie", ""))
 

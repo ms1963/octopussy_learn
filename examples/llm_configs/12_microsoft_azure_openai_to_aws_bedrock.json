@@ -1,35 +1,22 @@
 {
   "llm": {
     "provider": "azure",
-    "model": "gpt-4o",
-    "base_url": "https://octopussy-prod.openai.azure.com/openai/deployments/gpt-4o-deployment",
-    "temperature": 0.7,
-    "max_tokens": 2048,
-    "api_key": "azure-secret-key-prod-001",
+    "model": "${AZURE_OPENAI_DEPLOYMENT}",
+    "base_url": "${AZURE_OPENAI_BASE_URL}",
+    "api_key": "${AZURE_OPENAI_API_KEY}",
     "fallback_provider": "aws",
     "fallback_model": "openai.gpt-oss-120b-1:0",
     "fallback_base_url": "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
-    "fallback_api_key": "aws-access-key-id"
+    "fallback_api_key": "${AWS_BEARER_TOKEN_BEDROCK}",
+    "temperature": 0.7,
+    "max_tokens": 2048
   },
   "jev": {
-    "enabled": true,
-    "mode": "system1",
-    "confidence_threshold": 0.85,
-    "temperature_scaling": 1.2,
-    "calibration_window": 100,
-    "fast_path_intents": [
-      "calculation",
-      "query_status",
-      "wiki_search",
-      "help"
-    ]
+    "enabled": false
   },
   "mcp": {
     "enabled": true,
-    "protocol_version": "2026-07-28",
     "servers": []
   },
-  "plugins_dir": "plugins",
-  "wiki_dir": "data/wiki",
   "log_level": "INFO"
 }

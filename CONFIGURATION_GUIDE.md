@@ -47,7 +47,7 @@ These are the keys the loader reads (all optional):
   "log_level": "INFO",
   "llm": {
     "provider": "openrouter",
-    "model": "openai/gpt-4o-mini",
+    "model": "openai/gpt-5.4-mini",
     "base_url": "https://openrouter.ai/api/v1",
     "api_key": null,
     "fallback_provider": "ollama",
@@ -104,6 +104,8 @@ The older key names of `config.yaml` are understood as well: `memory.wiki.root_p
 
 Do not put API keys into the file; use environment variables.
 
+Keys that Octopussy does not read, keys without effect and literal secrets are logged as warnings when the file is loaded. A stdio MCP server starts in the folder of the config file; set `cwd` on the server entry (relative to that folder) to change it.
+
 ---
 
 ## 3. LLM providers
@@ -123,6 +125,10 @@ Do not put API keys into the file; use environment variables.
 | `aws` | `AWS_BEARER_TOKEN_BEDROCK` | Bedrock's OpenAI-compatible endpoint, default region `us-east-1` |
 | `generic_openai` | optional | `base_url` required (vLLM, LocalAI, other OpenAI-compatible servers) |
 | `generic_anthropic` | key required | `base_url` required |
+
+Without `llm.model` the provider's default model is used (shown by `configure-llm --list-providers`).
+
+Ollama is called with a context window of 16384 tokens (`OLLAMA_NUM_CTX` changes it), because Ollama cuts longer prompts without an error.
 
 Examples for provider pairs are in `examples/llm_configs/`. You can also generate a file:
 

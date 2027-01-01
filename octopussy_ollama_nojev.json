@@ -1,38 +1,48 @@
 {
-  "system": {
-    "log_level": "INFO",
-    "plugins_dir": "plugins"
-  },
+  "data_dir": "data",
+  "plugins_dir": "plugins",
+  "log_level": "INFO",
   "llm": {
     "provider": "ollama",
     "model": "llama3.1:8b",
     "base_url": "http://localhost:11434",
-    "api_key": null,
     "fallback_provider": null,
-    "fallback_model": null,
     "temperature": 0.7,
     "max_tokens": 2048
   },
   "jev": {
-    "enabled": false,
-    "mode": "disabled",
-    "confidence_threshold": 0.0,
-    "temperature_scaling": 1.0,
-    "calibration_window": 0,
-    "fast_path_intents": []
+    "enabled": false
   },
   "mcp": {
     "enabled": true,
-    "servers": []
+    "servers": [
+      {
+        "name": "polyglot-examples",
+        "transport": "stdio",
+        "command": [
+          "python3",
+          "-m",
+          "octopussy.mcp",
+          "--tools-dir",
+          "examples/polyglot_tools"
+        ],
+        "timeout": 30,
+        "cwd": "."
+      }
+    ]
   },
   "memory": {
-    "wiki_dir": "data/wiki",
     "auto_synthesis": true
   },
   "security": {
+    "require_login": true,
+    "session_hours": 12,
     "enforce_rbac": true,
+    "user_max_risk": "moderate",
+    "per_user_token_budget": 100000,
     "global_token_budget": 500000,
-    "per_user_token_budget": 25000,
-    "redact_pii_and_secrets": true
+    "budget_period": "monthly",
+    "redact_pii": true,
+    "allowed_domains": []
   }
 }

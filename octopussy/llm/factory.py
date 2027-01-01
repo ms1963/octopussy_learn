@@ -312,4 +312,5 @@ def wrap_with_resilience(chain, cfg: Optional[OctopussyConfig] = None) -> Failov
     chain = list(chain)
     return FailoverLLMProvider(primary=chain[0], fallbacks=chain[1:],
                                failure_threshold=res.failure_threshold, recovery_time=res.recovery_time,
-                               retry=retry, rate_limiter=limiter)
+                               retry=retry, rate_limiter=limiter,
+                               defaults={"temperature": cfg.llm.temperature, "max_tokens": cfg.llm.max_tokens})
