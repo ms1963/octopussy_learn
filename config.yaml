@@ -11,7 +11,6 @@ env: "production"                 # Options: development, staging, production
 log_level: "INFO"                 # Options: DEBUG, INFO, WARNING, ERROR, CRITICAL
 data_dir: "data"
 plugins_dir: "plugins"
-wiki_dir: "data/wiki"
 default_language: "en"            # Options: en, de, fr, es, it, zh, ja
 subagent_limit: 8
 
@@ -131,9 +130,7 @@ memory:
   episodic_memory:
     storage_path: "data/memory/episodic.json"
     auto_flush_interval: 60       # Periodic write to persistent storage (seconds)
-  wiki:
-    root_path: "data/wiki"
-    index_file: "data/wiki/INDEX.md"
+  wiki:                           # wiki lives in <data_dir>/wiki; set root_path to move it
     auto_link: true
 
 # ------------------------------------------------------------------------------

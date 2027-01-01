@@ -2,12 +2,24 @@ import unittest
 import io
 import contextlib
 import sys
+import os
+import shutil
+import tempfile
+from unittest import mock
 from octopussy.doctor.diagnostics import SystemDoctor
 from octopussy.doctor.self_diagnosis import SelfDiagnosisEngine
 from octopussy.help.manual import HelpSystem
 from octopussy.cli import main
 
 class TestCLIAndDoctor(unittest.TestCase):
+    def setUp(self):
+        # Budgets, wiki checks and learned skills write into a temporary data folder.
+        self.data_dir = tempfile.mkdtemp(prefix="octo_cli_")
+        patcher = mock.patch.dict(os.environ, {"OCTOPUSSY_DATA_DIR": self.data_dir})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(shutil.rmtree, self.data_dir, True)
+
     def test_doctor_diagnostics(self):
         reports = SystemDoctor.run_diagnostics()
         self.assertGreaterEqual(len(reports), 3)

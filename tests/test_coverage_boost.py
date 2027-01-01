@@ -138,10 +138,10 @@ class TestCoverageBoost(unittest.TestCase):
         self.assertIsInstance(git_res, str)
 
         # 6. env_var
-        os.environ["OCTO_TEST_VAR"] = "test_value_123"
-        os.environ["OCTO_SECRET_KEY"] = "super_secret_secret"
-        self.assertIn("test_value_123", env_var("OCTO_TEST_VAR"))
-        self.assertIn("REDACTED", env_var("OCTO_SECRET_KEY"))
+        with mock.patch.dict(os.environ, {"OCTO_TEST_VAR": "test_value_123",
+                                          "OCTO_SECRET_KEY": "super_secret_secret"}):
+            self.assertIn("test_value_123", env_var("OCTO_TEST_VAR"))
+            self.assertIn("REDACTED", env_var("OCTO_SECRET_KEY"))
 
         # 7. llm_generate tool without and with provider
         set_active_llm_provider(None)

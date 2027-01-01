@@ -1450,9 +1450,11 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
             _json_reply(self, 400, {"error": f"Invalid JSON: {e}", "output": ""})
             return
         task = str(data.get("task", "")).strip()
-        session_id = data.get("session_id", "default")
         me = self.current_user()
         user_id = self._effective_user_id(me, data.get("user_id", "default_user"))
+        # Without an explicit session every logged-in user gets an own default session.
+        session_id = data.get("session_id") or ("default" if self.is_admin(me) or not login_required()
+                                                else f"default-{user_id}")
         stream_mode = bool(data.get("stream", False) or "text/event-stream" in self.headers.get("Accept", ""))
         if not task:
             _json_reply(self, 400, {"error": "Empty task", "output": ""})

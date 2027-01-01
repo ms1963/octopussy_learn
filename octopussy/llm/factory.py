@@ -11,6 +11,7 @@ openrouter, ollama, lmstudio, llamacpp, mlx, openai, anthropic,
 generic_anthropic, generic_openai, groq, gemini, azure, aws
 """
 
+import logging
 import os
 import socket
 from urllib.parse import urlparse
@@ -254,6 +255,12 @@ def create_llm_provider(config: Optional[OctopussyConfig] = None, strict: bool =
     compatibility; Octopussy no longer has a non-strict (simulated) mode.
     """
     cfg = config or get_config()
+    # Plugins may define providers (octopussy_providers); load them before resolving names.
+    try:
+        from octopussy.runtime import load_plugins
+        load_plugins(cfg)
+    except Exception as e:                     # a broken plugin must not hide built-in providers
+        logging.getLogger("octopussy.llm.factory").warning("Plugins not loaded: %s", e)
     primary, p_reason = build_single_provider(cfg.llm.provider, cfg.llm.model, cfg.llm.base_url, cfg.llm.api_key)
     fallback, f_reason = (None, "")
     extra = []

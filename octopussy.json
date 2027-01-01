@@ -54,7 +54,6 @@
     "protocol_version": "2026-07-28"
   },
   "memory": {
-    "wiki_dir": "data/wiki",
     "auto_synthesis": true
   },
   "security": {

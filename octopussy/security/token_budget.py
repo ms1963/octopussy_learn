@@ -93,7 +93,8 @@ class TokenBudgetManager:
             current = self.user_usage.get(user_id, 0)
             if limit > 0 and current + estimated_tokens > limit:
                 raise TokenBudgetExceededError(
-                    f"User '{user_id}' exceeded token budget ({self.period}): {current} used of {limit}")
+                    f"User '{user_id}' exceeded token budget ({self.period}): {current} used of {limit}, "
+                    f"next call needs about {estimated_tokens}")
             if self.global_limit > 0 and self.global_usage + estimated_tokens > self.global_limit:
                 raise TokenBudgetExceededError(
                     f"Global token budget exceeded ({self.period}): {self.global_usage} used of {self.global_limit}")
