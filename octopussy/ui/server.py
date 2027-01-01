@@ -318,8 +318,8 @@ HTML_CONTENT = """<!DOCTYPE html>
     <div class="section-title">Task Scheduler & Daemon</div>
     <div class="card" onclick="openSchedulerModal()">
       <b>Autonomous Scheduler <span class="stat-badge" id="scheduler-badge">Active</span></b>
-      <div>• Periodic interval & one-off delayed tasks</div>
-      <div>• Background audit & automatic execution</div>
+      <div>• Every N seconds, once at a time, daily at a time</div>
+      <div>• Run history with full results</div>
       <div>• Click to manage scheduled tasks</div>
     </div>
 
@@ -678,7 +678,7 @@ HTML_CONTENT = """<!DOCTYPE html>
     </div>
   </div>
 
-  <script src="/static/app.js?v=5"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>
 """

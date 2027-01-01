@@ -534,7 +534,7 @@ function safeStorageGet(key, fallback) {
           const last = t.last_result ? `<div style="margin-top:3px; color:var(--text-muted); white-space:pre-wrap;">Last result: ${escapeHtml(t.last_result.slice(0, 200))}${t.last_result.length > 200 ? '…' : ''}</div>` : '';
           div.innerHTML = `
             <div style="min-width:0;">
-              <b>${escapeHtml(t.name)}</b> <span class="stat-badge">${escapeHtml(t.action_type)}</span>${t.enabled ? '' : ' <span class="stat-badge">paused</span>'}
+              <b>${escapeHtml(t.name)}</b> <span class="stat-badge">${escapeHtml(t.action_type)}</span>${t.enabled ? '' : (t.trigger_type === 'once' && t.run_count > 0 ? ' <span class="stat-badge">done</span>' : ' <span class="stat-badge">paused</span>')}
               ${desc}
               <div style="color:var(--text-muted); font-size: 0.72rem; margin-top:3px;">
                 ${escapeHtml(t.schedule || '')} • Next run: ${t.next_run ? fmtTime(t.next_run) : '—'} • Last run: ${fmtTime(t.last_run)}<br>
