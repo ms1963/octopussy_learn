@@ -44,7 +44,9 @@ data/scheduler/
 data/state/
 data/auth/
 data/security/
-plugins/
+# own plugins stay local; the folder itself and its README are part of the repo
+plugins/*
+!plugins/README.md
 *.log
 
 # Editors / OS

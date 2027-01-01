@@ -150,16 +150,18 @@ workflows:
 # ------------------------------------------------------------------------------
 channels:
   gateway_enabled: true
-  webhook:
-    enabled: true
-    bind_host: "0.0.0.0"
+  webhook:                        # inbound HTTP endpoint (started by `ui` and `serve`)
+    enabled: false                # or OCTO_WEBHOOK_ENABLED=true
+    bind_host: "127.0.0.1"        # or OCTO_WEBHOOK_HOST; 0.0.0.0 only behind TLS/reverse proxy
     port: 8088
     path: "/webhook"
-  telegram:
+    secret: "${OCTO_WEBHOOK_SECRET}"   # required: callers sign the body with HMAC-SHA256
+  telegram:                       # background listener answers allowed chats
     enabled: false
     bot_token: "${TELEGRAM_BOT_TOKEN}"
     poll_interval: 2.0
-  email:
+    allowed_chat_ids: []          # empty = nobody; list the chat ids that may use the agent
+  email:                          # background listener reads IMAP, answers via SMTP
     enabled: false
     smtp_host: "smtp.corp.internal"
     smtp_port: 587
@@ -167,25 +169,30 @@ channels:
     imap_port: 993
     username: "octopussy@corp.internal"
     password: "${EMAIL_PASSWORD}"
+    allowed_senders: []           # empty = nobody
 
 # ------------------------------------------------------------------------------
 # 9. SCHEDULER & AUTONOMOUS BACKGROUND AUDITS
 # ------------------------------------------------------------------------------
 scheduler:
-  engine_enabled: true
-  persistence_path: "data/scheduler/tasks.json"
+  enabled: true                   # tasks persist in <data_dir>/scheduler/tasks.json
   tick_interval: 1.0              # Internal loop tick in seconds
 
 # ------------------------------------------------------------------------------
 # 10. SECURITY & TOKEN BUDGET GOVERNANCE
 # ------------------------------------------------------------------------------
 security:
-  secret_key: "${OCTO_SECRET_KEY:-octopussy-enterprise-token-2026}"
+  require_login: true             # web console needs an API key (OCTOPUSSY_REQUIRE_LOGIN=false to disable)
+  secret_key: "${OCTO_SECRET_KEY}"   # signs session cookies; generated in <data_dir>/auth when unset
   enable_guardrails: true
-  token_budget_default: 100000    # Default token allocation per session
-  token_budget_global: 1000000    # Platform-wide safety threshold
-  allowed_domains:
+  token_budget_default: 100000    # tokens per user and budget_period (0 = unlimited)
+  token_budget_global: 1000000    # tokens of all users per budget_period (0 = unlimited)
+  budget_period: "monthly"        # daily | monthly | total
+  enforce_rbac: true              # role "user" may run tools up to user_max_risk
+  user_max_risk: "moderate"
+  allowed_domains:                # http_request, web_fetch, web_search only reach these hosts (empty list = any host)
     - "*.siemens.com"
     - "*.openrouter.ai"
+    - "html.duckduckgo.com"       # used by web_search without SearXNG
     - "localhost"
     - "127.0.0.1"

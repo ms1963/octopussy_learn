@@ -443,7 +443,7 @@ class OctopussyConfig:
         channels_cfg = ChannelsConfig(
             webhook=WebhookChannelConfig(
                 enabled=_bool(os.getenv("OCTO_WEBHOOK_ENABLED", wh.get("enabled", False))),
-                bind_host=str(wh.get("bind_host", "127.0.0.1")),
+                bind_host=str(os.getenv("OCTO_WEBHOOK_HOST") or wh.get("bind_host", "127.0.0.1")),
                 port=int(os.getenv("OCTO_WEBHOOK_PORT", wh.get("port", 8088))),
                 path=str(wh.get("path", "/webhook")),
                 secret=wh.get("secret") or os.getenv("OCTO_WEBHOOK_SECRET") or None,

@@ -37,6 +37,34 @@ class SystemDoctor:
             "details": f"{len(reg.list_tools())} tools registered: {', '.join(reg.list_tools())}"
         })
 
+        # Plugins (plugins_dir): loaded files and import errors
+        cfg = get_config()
+        try:
+            from octopussy.runtime import load_plugins
+            manager = load_plugins(cfg)
+            if manager is None:
+                state = "disabled" if not cfg.plugins_enabled else f"no folder {cfg.plugins_path()}"
+                reports.append({"check": "Plugins", "status": "PASS", "details": state})
+            else:
+                details = (f"{len(manager.loaded_files)} file(s), {len(manager.custom_tools)} tool(s), "
+                           f"{len(manager.custom_llm_providers)} provider(s), "
+                           f"{len(manager.custom_channel_adapters)} channel(s) from {cfg.plugins_path()}")
+                if manager.errors:
+                    details += "; errors: " + "; ".join(manager.errors)
+                reports.append({"check": "Plugins", "status": "WARN" if manager.errors else "PASS",
+                                "details": details})
+        except Exception as e:
+            reports.append({"check": "Plugins", "status": "WARN", "details": f"Plugin check failed: {e}"})
+
+        # Web console access
+        sec = cfg.security
+        reports.append({
+            "check": "Web Console Login",
+            "status": "PASS" if sec.require_login else "WARN",
+            "details": ("API key login required" if sec.require_login
+                        else "login disabled: only bind the console to 127.0.0.1"),
+        })
+
         # Check configured LLM Provider connectivity
         try:
             status = check_provider_status()
