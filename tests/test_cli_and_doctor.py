@@ -41,6 +41,11 @@ class TestCLIAndDoctor(unittest.TestCase):
         topics = HelpSystem.list_topics()
         self.assertIn("jev", topics)
         self.assertIn("resilience", topics)
+        for t in ("scheduler", "channels", "security", "toolcalls"):
+            self.assertIn(t, topics)
+        self.assertNotIn("{topics}", overview)
+        self.assertIn("scheduler", overview)
+        self.assertIn("llm_generate", HelpSystem.get_topic("toolcalls"))
         # Test unknown topic fallback
         unknown = HelpSystem.get_topic("nonexistent_topic")
         self.assertIn("not found", unknown)

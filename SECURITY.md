@@ -50,7 +50,7 @@ Octopussy runs autonomous agents that can call tools, MCP servers, and external 
   `plugins_enabled: false` if you do not use them.
 - Only install skills, extensions and MCP servers from sources you trust.
 
-## Guardrails in the agent harness (2.0)
+## Guardrails in the agent harness
 
 Every agent run (single agent and every member of a team) goes through `octopussy/security/harness.py`.
 Configuration and CLI offer no way to switch it off; only code can build a harness without guardrails
@@ -71,8 +71,11 @@ Further rules:
   MCP tools counts as untrusted.
 - **Polyglot tools:** started without a shell (argument list only), with a scrubbed environment (no API keys),
   a timeout and an output limit. A fingerprint of `tool.json` and the program detects changes after loading.
-- **Tool-call parsing:** arguments get parsed as JSON or Python literals (`ast.literal_eval`); Octopussy never
-  evaluates code from model output.
+- **Tool-call parsing:** `Action:` lines, tag formats (`<tool ...>`, `<tool_call>`, `<function=...>`, `<invoke>`) and
+  native Ollama `tool_calls` are parsed as data: arguments as JSON or Python literals (`ast.literal_eval`). Octopussy
+  never evaluates code from model output, and every parsed call passes the harness like any other.
+- **Scheduler history:** `<data_dir>/scheduler/history.jsonl` stores full task results (up to 20000 characters per
+  run, last 500 runs). Treat it like the sessions: it may contain personal data.
 - **Skills:** `run_skill_script` has risk `dangerous` and stays off unless `learning.allow_scripts` is set.
   Self-learned skills land in quarantine (`data/skills/_pending`), pass injection and secret checks and become
   active only after `octopussy skills approve <name>`, which repeats the checks.
