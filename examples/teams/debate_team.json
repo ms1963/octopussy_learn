@@ -1,0 +1,11 @@
+{
+  "pattern": "debate",
+  "debaters": ["pro", "contra"],
+  "judge": "judge",
+  "rounds": 2,
+  "agents": [
+    {"name": "pro", "role": "advocate", "instructions": "Argue for the proposal.", "tools": []},
+    {"name": "contra", "role": "critic", "instructions": "Argue against the proposal.", "tools": []},
+    {"name": "judge", "role": "judge", "instructions": "Weigh both sides and decide.", "tools": []}
+  ]
+}

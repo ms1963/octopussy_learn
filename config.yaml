@@ -63,9 +63,10 @@ mcp:
   enabled: true
   protocol_version: "2026-07-28"  # Modern MCP specification protocol version
   servers:
-    - name: "filesystem_tools"
-      transport: "stdio"          # Options: stdio, http_sse
-      command: ["python3", "-m", "octopussy.mcp.server"]
+    # Only MCP revision 2026-07-28 is supported (stateless, server/discover).
+    - name: "polyglot_examples"
+      transport: "stdio"          # Options: stdio, http (Streamable HTTP)
+      command: ["python3", "-m", "octopussy.mcp", "--tools-dir", "examples/polyglot_tools"]
       url: null
       protocol_version: "2026-07-28"
       timeout: 30
@@ -73,12 +74,30 @@ mcp:
         PYTHONUNBUFFERED: "1"
 
     - name: "remote_gateway"
-      transport: "http_sse"
+      transport: "http"
       command: null
-      url: "http://127.0.0.1:9090/sse"
+      url: "http://127.0.0.1:8765/mcp"
+      auth_token_env: "OCTOPUSSY_MCP_TOKEN"   # name of the env var with the bearer key
       protocol_version: "2026-07-28"
       timeout: 45
       env: {}
+
+# ------------------------------------------------------------------------------
+# 4b. HARNESS GUARDRAILS, POLYGLOT TOOLS, AGENT SKILLS, SELF-LEARNING
+# ------------------------------------------------------------------------------
+harness:                          # guardrails are always on; this tunes the tool policy
+  max_risk: "moderate"            # tools above this risk need human approval
+  deny_tools: []                  # never available, e.g. ["shell", "python_repl"]
+  max_tool_calls: 25              # per agent run
+  max_output_chars: 20000         # longer tool output is truncated
+
+tools_dirs: ["tools"]             # polyglot tool folders (tool.json + program in any language)
+skills_dirs: ["skills"]           # Agent Skills (agentskills.io); learned skills live in data/skills
+
+learning:
+  enabled: true                   # write skills from successful runs
+  auto_approve: false             # learned skills wait in data/skills/_pending for review
+  allow_scripts: false            # allow run_skill_script (needs approval: risk "dangerous")
 
 # ------------------------------------------------------------------------------
 # 5. ENTERPRISE RESILIENCE & FAULT TOLERANCE

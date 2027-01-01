@@ -16,17 +16,53 @@ Key components:
 - ReACT, Plan-and-Execute, and LLM-as-a-judge reasoning
 - Michael Stal's Jev System-1 Calibrated Decision engine
 - Andrey Karpathy's LLM Wiki knowledge store
-- MCP 2.0 Client & Server (2026-07-28 Handshake, Resources, Prompts)
-- Multi-agent collaboration: Pipeline, Blackboard, Coordinator-Worker, Tree
+- MCP client & server, revision 2026-07-28 only (stateless, server/discover)
+- Polyglot tools: Python, Node.js, Bash, C or any executable via tool.json
+- Agent harness with guardrails, tool policy and human approval
+- AgentSkills.io skills, self-learning with quarantine and approval
+- Multi-agent teams: supervisor, sequential, parallel, review, debate,
+  blackboard, handoff
 - Enterprise resilience: Circuit Breaker, Exponential Backoff, Rate Limiter, Saga
         """,
         "mcp": """
 Model Context Protocol (MCP) in Octopussy
 ------------------------------------------
-Octopussy acts as both an MCP Client and Server:
-- Use MCPClient to consume external tools from any MCP server.
-- MCPServerHandler exposes built-in tools and agent workflows to external systems.
-- Conforms to the JSON-RPC 2.0 MCP standard.
+Octopussy speaks exactly one MCP revision: 2026-07-28.
+- No initialize/ping handshake: every request carries protocol version and
+  client capabilities in params._meta; server/discover lists supported versions.
+- MCPClient (stdio or Streamable HTTP) imports tools with name, description and
+  inputSchema; their output counts as untrusted data.
+- MCPServerHandler exposes tools, resources and prompts. Dangerous tools stay
+  hidden unless the caller is an admin.
+- Run a server: python -m octopussy.mcp [--http] [--tools-dir DIR]
+        """,
+        "tools": """
+Polyglot tools
+--------------
+A tool is a folder with tool.json (name, description, inputSchema, command,
+optional build step) plus a program in any language. The program reads the
+arguments as JSON from stdin and writes its result to stdout.
+- octopussy tools new <name> --lang python|node|bash|c
+- Octopussy starts tools without a shell, with a scrubbed environment, a
+  timeout, and a fingerprint check against tampering.
+        """,
+        "harness": """
+Harness engineering and guardrails
+----------------------------------
+Every tool call passes the AgentHarness: input guardrails (prompt injection,
+secrets), tool policy (allow/deny lists, risk levels), human approval for
+dangerous tools, secret-exfiltration check on arguments, output limits and
+wrapping of tool output as untrusted data. Configuration and CLI cannot
+switch the harness off.
+        """,
+        "multiagent": """
+Multi-agent teams
+-----------------
+Patterns: supervisor, sequential, parallel, review, debate, blackboard,
+handoff. Each agent gets its own tool allowlist; all agents share one harness
+and one budget (rounds, delegations, seconds). Messages between agents count
+as data, not as instructions.
+- octopussy team examples/teams/review_team.json "<task>"
         """,
         "jev": """
 Jev System-1 Decision Engine
@@ -46,8 +82,13 @@ Enterprise Resilience
         "skills": """
 AgentSkills.io
 --------------
-Skills are defined using YAML schemas with pre/post conditions and instructions.
-Agents automatically synthesize new skills via post-task self-reflection.
+A skill is a folder with SKILL.md (YAML frontmatter: name, description, and
+optional license, compatibility, metadata, allowed-tools) plus optional
+scripts/, references/ and assets/. Agents see only name and description
+until they call activate_skill (progressive disclosure).
+Self-learning: after a task the agent may propose a skill (propose_skill).
+Proposals land in quarantine (data/skills/_pending), pass injection and secret
+checks, and become active only after: octopussy skills approve <name>.
         """
     }
 

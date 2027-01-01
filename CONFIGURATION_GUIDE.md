@@ -18,6 +18,8 @@
    - 4.4 Model Context Protocol (MCP) Subsystem Block
    - 4.5 Andrey Karpathy's LLM Wiki & Memory Subsystem Block
    - 4.6 Security, Guardrails & Token Budget Governance Block
+   - 4.7 Agent Harness Block (`harness`)
+   - 4.8 Polyglot Tools, Agent Skills & Self-Learning (`tools_dirs`, `skills_dirs`, `learning`)
 5. [Interactive Cybernetic Web Console Manual](#5-interactive-cybernetic-web-console-manual)
    - 5.1 Hands-Free Continuous Voice Assistant (STT / TTS)
    - 5.2 Jev Reflex Tri-State Controller
@@ -139,19 +141,34 @@ The file `octopussy.json` in the root folder controls every subsystem. Below is 
     "protocol_version": "2026-07-28",
     "servers": [
       {
-        "name": "filesystem-server",
+        "name": "polyglot-examples",
         "transport": "stdio",
-        "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "./data"],
-        "protocol_version": "2026-07-28"
+        "command": ["python3", "-m", "octopussy.mcp", "--tools-dir", "examples/polyglot_tools"],
+        "protocol_version": "2026-07-28",
+        "timeout": 30
       },
       {
         "name": "remote-tools-service",
-        "transport": "http_sse",
-        "url": "http://localhost:3000/sse",
+        "transport": "http",
+        "url": "http://127.0.0.1:8765/mcp",
+        "auth_token_env": "OCTOPUSSY_MCP_TOKEN",
         "protocol_version": "2026-07-28",
         "timeout": 30
       }
     ]
+  },
+  "harness": {
+    "max_risk": "moderate",
+    "deny_tools": [],
+    "max_tool_calls": 25,
+    "max_output_chars": 20000
+  },
+  "tools_dirs": ["tools"],
+  "skills_dirs": ["skills", "data/skills"],
+  "learning": {
+    "enabled": true,
+    "auto_approve": false,
+    "allow_scripts": false
   },
   "memory": {
     "wiki_dir": "data/wiki",
@@ -260,14 +277,15 @@ The file `octopussy.json` in the root folder controls every subsystem. Below is 
   "enabled": true,
   "servers": [
     {
-      "name": "filesystem-server",
+      "name": "polyglot-examples",
       "transport": "stdio",
-      "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "./data"]
+      "command": ["python3", "-m", "octopussy.mcp", "--tools-dir", "examples/polyglot_tools"]
     },
     {
       "name": "remote-tools-service",
-      "transport": "http_sse",
-      "url": "http://localhost:3000/sse"
+      "transport": "http",
+      "url": "http://127.0.0.1:8765/mcp",
+      "auth_token_env": "OCTOPUSSY_MCP_TOKEN"
     }
   ]
 }
@@ -278,7 +296,10 @@ The file `octopussy.json` in the root folder controls every subsystem. Below is 
 - **`servers`** *(list of objects)*:  
   List of external tool servers to connect with:
   - **`transport: "stdio"`**: Runs a local binary or script as a child process and communicates via standard input/output (e.g., Node.js packages via `npx`, Python scripts via `python`).
-  - **`transport: "http_sse"`**: Connects over the network to a remote microservice using Server-Sent Events and HTTP POST.
+  - **`transport: "http"`**: Streamable HTTP: one JSON-RPC request per HTTP POST to the `url`. The old value `"http_sse"` still loads and maps to `"http"`.
+  - **`auth_token_env`**: name of the environment variable that holds the bearer token. Keep tokens out of the file.
+- **`protocol_version`**: Octopussy speaks only MCP **2026-07-28**. Any other value produces a warning and gets ignored. Servers that need the old `initialize` handshake (revisions up to 2025-11-25) do not work with Octopussy.
+- **Commands:** `octopussy tools --mcp` lists the tools of all configured servers; `python -m octopussy.mcp [--http]` runs Octopussy itself as a 2026-07-28 server.
 
 ---
 
@@ -317,6 +338,41 @@ The file `octopussy.json` in the root folder controls every subsystem. Below is 
   Per-session ceiling to prevent run-away agent loops or accidental recursive calls from exhausting system resources.
 - **`redact_pii_and_secrets`** *(boolean, default: `true`)*:  
   Scans all inputs and outputs for API keys, passwords, credit card numbers, and Personally Identifiable Information (PII), replacing them with `[REDACTED]` before saving to disk or logs.
+
+---
+
+### 4.7 Agent Harness Block (`harness`)
+
+```json
+"harness": {
+  "max_risk": "moderate",
+  "deny_tools": ["python_repl"],
+  "max_tool_calls": 25,
+  "max_output_chars": 20000
+}
+```
+
+The harness wraps every agent run. Guardrails (prompt injection, secrets) stay on; configuration cannot turn them off.
+
+- **`max_risk`** *(`"safe"`, `"moderate"` or `"dangerous"`, default `"moderate"`)*: tools up to this risk run directly. Tools above it need a human approval (the CLI asks on the console; `octopussy agent --allow <tool>` approves one tool up front). Without an approver such calls get refused.
+- **`deny_tools`** *(list)*: tools no agent may call. Deny wins over every allowlist.
+- **`max_tool_calls`** *(integer)*: budget per agent run.
+- **`max_output_chars`** *(integer)*: longer tool output gets truncated before the model sees it.
+- Always active: secret-exfiltration check on tool arguments (for tools that are not `safe`), wrapping of tool output and agent messages as untrusted data, audit log entries `tool_call` in the logger `octopussy.harness`.
+
+### 4.8 Polyglot Tools, Agent Skills & Self-Learning
+
+```json
+"tools_dirs": ["tools"],
+"skills_dirs": ["skills", "data/skills"],
+"learning": {"enabled": true, "auto_approve": false, "allow_scripts": false}
+```
+
+- **`tools_dirs`**: folders with polyglot tools. Each sub-folder holds a `tool.json` (name, description, inputSchema, command, optional build, risk, timeout) and a program in any language. Create one with `octopussy tools new <name> --lang python|node|bash|c`.
+- **`skills_dirs`**: folders with Agent Skills (`<name>/SKILL.md`, agentskills.io format). `data/skills` holds self-learned skills.
+- **`learning.enabled`**: after a successful run the agent may propose a new skill (`propose_skill`).
+- **`learning.auto_approve`**: `false` keeps proposals in `data/skills/_pending` until `octopussy skills approve <name>`. Keep it `false`.
+- **`learning.allow_scripts`**: enables `run_skill_script` (risk `dangerous`, so it still needs an approval).
 
 ---
 
@@ -506,9 +562,13 @@ If your model requires custom request serialization, non-standard headers, or pr
 > The Model Context Protocol (MCP) works like a USB port for AI agents. Instead of writing custom code every time you want an agent to read your files, access a GitHub repository, or search a database, you point Octopussy to an "MCP server". Octopussy plugs into it and automatically gains those new superpowers.
 
 #### MCP Architecture in Octopussy
-Octopussy implements a full JSON-RPC 2.0 client conforming to the Anthropic MCP specification (`octopussy/mcp/client.py`). It communicates over two primary transports:
+Octopussy implements a JSON-RPC 2.0 client and server for MCP revision **2026-07-28** and no other revision (`octopussy/mcp/`). The revision is stateless: no `initialize`/`ping` handshake; every request carries the protocol version and client capabilities in `params._meta`, and `server/discover` lists the versions a server supports. Two transports:
 1. **`stdio` (Standard Input/Output):** Launches a subprocess and exchanges newline-delimited JSON-RPC messages.
-2. **`http_sse` (Server-Sent Events):** Connects to remote web services over HTTP.
+2. **`http` (Streamable HTTP):** One JSON-RPC request per HTTP POST, with the headers `MCP-Protocol-Version` and `Mcp-Method`.
+
+The client imports each tool with name, description and `inputSchema`; the ReACT agent passes all three to the model. Output of MCP tools counts as untrusted data.
+
+Interoperability: tested in both directions against the official Python SDK `mcp` 2.4.1 (stdio and HTTP). Servers that only speak older revisions (many `npx @modelcontextprotocol/server-*` packages up to now) answer with an error and stay unconnected.
 
 #### Step-by-Step Configuration Tutorial:
 To connect a local filesystem explorer and a remote GitHub server:
@@ -519,28 +579,22 @@ To connect a local filesystem explorer and a remote GitHub server:
      "enabled": true,
      "servers": [
        {
-         "name": "local-files",
+         "name": "polyglot-examples",
          "transport": "stdio",
-         "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "./data"]
-       },
-       {
-         "name": "github-connector",
-         "transport": "stdio",
-         "command": ["npx", "-y", "@modelcontextprotocol/server-github"],
-         "env": {
-           "GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_yourPersonalAccessTokenHere"
-         }
+         "command": ["python3", "-m", "octopussy.mcp", "--tools-dir", "examples/polyglot_tools"]
        },
        {
          "name": "enterprise-crm",
-         "transport": "http_sse",
-         "url": "https://mcp.internal.company.com/sse"
+         "transport": "http",
+         "url": "https://mcp.internal.company.com/mcp",
+         "auth_token_env": "CRM_MCP_TOKEN"
        }
      ]
    }
    ```
-3. Restart Octopussy:
+3. Check the connection and restart Octopussy:
    ```bash
+   python3 -m octopussy.cli tools --mcp
    python3 -m octopussy.cli ui
    ```
 4. **Verification:** Inspect the left sidebar under **Connected MCP Tools**. You will see the total count increase, and the tools (e.g., `github_create_issue`, `github_search_repositories`, `read_file`) will appear in the registered tools catalog.
@@ -695,50 +749,62 @@ def generate_architecture_diagram(diagram_mermaid_code: str) -> str:
 > **Plain English Explanation (For Beginners):**  
 > A "Skill" is a recipe book for the AI. It tells the agent: "Here is your role, here are the steps to follow, and this is what a successful outcome looks like." You write it in a simple text file and drop it into a folder.
 
-#### The AgentSkills.io Specification
-Octopussy strictly follows the **AgentSkills.io** standard. Skills are declared in YAML or JSON format and describe inputs, outputs, instructions, preconditions, and postconditions.
+#### The Agent Skills Specification (agentskills.io)
+A skill is a folder. Its only required file is `SKILL.md`: YAML frontmatter plus Markdown instructions. Optional sub-folders: `scripts/`, `references/`, `assets/`.
 
-#### Sample Skill: `data/skills/security_audit.yaml`
-```yaml
-id: skill_security_code_audit
-name: Security & Vulnerability Auditor
-version: 1.0.0
-description: Audits code for SQL injection, remote code execution, and credential leaks.
-inputs:
-  code_snippet:
-    type: string
-    description: Source code string to audit
-  language:
-    type: string
-    description: Programming language (python, javascript, c, go)
-outputs:
-  audit_report:
-    type: string
-    description: Structured markdown report listing vulnerabilities and remediation steps.
-instructions: |
-  1. Inspect the code for unescaped user inputs passed to exec(), eval(), or SQL queries.
-  2. Verify that API keys, passwords, and private tokens are not hardcoded.
-  3. Validate cryptographic hashing functions (flag MD5/SHA1 as insecure).
-  4. Generate a severity score (CRITICAL, HIGH, MEDIUM, LOW) for each finding.
-preconditions:
-  - code_snippet is provided
-postconditions:
-  - produces actionable markdown output
+| Field | Required | Rule |
+|-------|----------|------|
+| `name` | yes | 1–64 characters, lowercase letters, digits and hyphens, no leading/trailing/double hyphen, equal to the folder name |
+| `description` | yes | 1–1024 characters: what the skill does and when to use it |
+| `license` | no | license name or file |
+| `compatibility` | no | up to 500 characters, environment requirements |
+| `metadata` | no | string-to-string map |
+| `allowed-tools` | no | space-separated tool names (experimental) |
+
+#### Sample Skill: `skills/security-review/SKILL.md`
+```markdown
+---
+name: security-review
+description: Review source code, configuration or a tool manifest for security problems. Use when the user asks for a security review or an audit.
+license: MIT
 metadata:
-  compliance: "OWASP-Top-10"
-  domain: "cybersecurity"
+  author: octopussy
+  version: "1.0"
+allowed-tools: file_read file_list regex_search
+---
+# Security review
+## Steps
+1. Read the files in question with file_read.
+2. Load `references/CHECKLIST.md` and go through every section that applies.
+...
 ```
 
-#### Importing Skills via Python:
-```python
-from octopussy.skills.registry import SkillRegistry
-from octopussy.skills.spec import AgentSkill
+#### Progressive disclosure
+The agent sees only `name` and `description` of every skill in its system prompt. It loads the full instructions with the tool `activate_skill`, single files with `read_skill_resource`, and runs scripts with `run_skill_script` (risk `dangerous`, only with `learning.allow_scripts`).
 
-registry = SkillRegistry(storage_dir="data/skills")
-with open("data/skills/security_audit.yaml", "r", encoding="utf-8") as f:
-    new_skill = AgentSkill.from_yaml(f.read())
-    registry.register(new_skill)
-    print(f"Skill '{new_skill.name}' successfully imported and ready!")
+#### Commands
+```bash
+python3 -m octopussy.cli skills list
+python3 -m octopussy.cli skills show security-review
+python3 -m octopussy.cli skills validate skills/security-review
+```
+
+#### Self-learning
+With `learning.enabled` the agent may call `propose_skill` after a task. The proposal passes name/format validation plus injection and secret checks and lands in `data/skills/_pending`. It becomes active only after a review:
+```bash
+python3 -m octopussy.cli skills pending
+python3 -m octopussy.cli skills approve <name>     # repeats all checks
+python3 -m octopussy.cli skills reject <name>
+```
+
+#### Using skills from Python
+```python
+from octopussy.skills.agentskills import SkillLibrary, validate_skill_dir
+
+print(validate_skill_dir("skills/security-review"))   # [] = valid
+library = SkillLibrary(["skills"])
+print(library.catalog_prompt())
+print(library.activate("security-review"))
 ```
 
 ---
@@ -919,6 +985,17 @@ If Octopussy behaves unexpectedly, follow these four diagnostic triage steps:
    export OCTO_LOG_LEVEL="DEBUG"
    python3 -m octopussy.cli ui
    ```
+
+---
+
+## 12. Release Notes v2.0.0: MCP 2026-07-28, Polyglot Tools, Skills, Harness, Teams
+
+- **MCP 2026-07-28 only:** client and server rewritten for the stateless revision (`server/discover`, `_meta`, `MCP-Protocol-Version` and `Mcp-Method` headers, `input_required` rounds, pagination). `initialize` and `ping` get refused. Tested against the official Python SDK 2.4.1.
+- **Polyglot tools:** `tool.json` plus a program in any language; examples in Python, Node.js, Bash and C.
+- **ReACT agent:** sends name, description and inputSchema of every tool; new bracket-safe tool-call parser (JSON, `Action Input`, function-call syntax via `ast.literal_eval`, never `eval`).
+- **Agent Skills (agentskills.io)** with progressive disclosure and **self-learning** with quarantine.
+- **Agent harness:** guardrails, tool policy, approvals, secret-exfiltration check, untrusted-output wrapping.
+- **Multi-agent teams:** supervisor, sequential, parallel, review, debate, blackboard, handoff (`octopussy team`).
 
 ---
 

@@ -56,7 +56,7 @@ def main(args: List[str] = None):
 
     # help / manual
     help_p = subparsers.add_parser("help", help="Show system documentation manual")
-    help_p.add_argument("topic", nargs="?", default=None, help="Help topic (e.g. jev, architecture)")
+    help_p.add_argument("topic", nargs="?", default=None, help="Help topic (e.g. mcp, tools, harness, skills, multiagent)")
 
     # run
     run_p = subparsers.add_parser("run", help="Execute an autonomous task directly via CLI")
@@ -64,7 +64,35 @@ def main(args: List[str] = None):
     run_p.add_argument("task", nargs="+", help="Task description string")
 
     # tools
-    subparsers.add_parser("tools", help="List all registered tools and their specifications")
+    tools_p = subparsers.add_parser("tools", help="List tools (name, description, inputSchema) or create a polyglot tool")
+    tools_p.add_argument("action", nargs="?", default="list", choices=["list", "new"])
+    tools_p.add_argument("name", nargs="?", help="Name of the new tool (tools new)")
+    tools_p.add_argument("--lang", default="python", help="python, node, bash or c (tools new)")
+    tools_p.add_argument("--dir", default=None, help="Parent folder for the new tool (default: first tools_dirs entry)")
+    tools_p.add_argument("--schema", action="store_true", help="Also print each inputSchema")
+    tools_p.add_argument("--mcp", action="store_true", help="Also connect the configured MCP servers and list their tools")
+
+    # agent: ReACT agent with harness, polyglot + MCP tools, skills and self-learning
+    agent_p = subparsers.add_parser("agent", help="Run the guarded ReACT agent (tools, MCP, skills, self-learning)")
+    agent_p.add_argument("--no-learn", action="store_true", help="Do not learn skills from this run")
+    agent_p.add_argument("--allow", default=None, help="Comma-separated tool allow list")
+    agent_p.add_argument("--max-iterations", type=int, default=8)
+    agent_p.add_argument("task", nargs="+", help="Task description")
+
+    # team: multi-agent run
+    team_p = subparsers.add_parser("team", help="Run a multi-agent team from a JSON/YAML description")
+    team_p.add_argument("file", help="Team description (see octopussy/multiagent/__init__.py)")
+    team_p.add_argument("task", nargs="+", help="Task for the team")
+    team_p.add_argument("--transcript", action="store_true", help="Print all messages between agents")
+
+    # skills
+    skills_p = subparsers.add_parser("skills", help="Agent Skills (agentskills.io): list, validate, review learned skills")
+    skills_p.add_argument("action", choices=["list", "show", "validate", "pending", "approve", "reject"])
+    skills_p.add_argument("target", nargs="?", help="Skill name or folder")
+
+    # mcp server
+    mcp_p = subparsers.add_parser("mcp", help="Serve Octopussy as an MCP 2026-07-28 server (stdio or HTTP)")
+    mcp_p.add_argument("mcp_args", nargs=argparse.REMAINDER, help="Options of python -m octopussy.mcp")
 
     args = parser.parse_args(args)
 
@@ -130,7 +158,7 @@ def main(args: List[str] = None):
             print(f"[{check['status']}] {check['component']}: {check['details']}")
     elif args.command == "help":
         from octopussy.help.manual import get_platform_manual
-        print(get_platform_manual())
+        print(get_platform_manual(args.topic))
     elif args.command == "ui":
         from octopussy.ui.server import run_server
         print(f"\n=======================================================", flush=True)
@@ -188,13 +216,139 @@ def main(args: List[str] = None):
                 print(f"[!] LLM Execution failed: {e}")
                 print(f"[*] Task completed with errors: {full_task}")
     elif args.command == "tools":
-        reg = create_default_registry()
-        print("=== Octopussy Registered Tools ===")
-        for t_name in reg.list_tools():
-            t = reg.get(t_name)
-            print(f"- {t.name}: {t.description}")
+        return _cmd_tools(args, cfg)
+    elif args.command == "agent":
+        return _cmd_agent(args, cfg)
+    elif args.command == "team":
+        return _cmd_team(args, cfg)
+    elif args.command == "skills":
+        return _cmd_skills(args, cfg)
+    elif args.command == "mcp":
+        from octopussy.mcp.__main__ import main as mcp_main
+        return mcp_main(args.mcp_args)
     else:
         parser.print_help()
 
+def _cmd_tools(args, cfg) -> int:
+    import json
+    if args.action == "new":
+        from octopussy.tools.polyglot import scaffold_tool
+        if not args.name:
+            print("[!] usage: octopussy tools new <name> [--lang python|node|bash|c] [--dir tools]")
+            return 2
+        parent = args.dir or (cfg.tools_dirs[0] if cfg.tools_dirs else "tools")
+        try:
+            path = scaffold_tool(parent, args.name, args.lang)
+        except (ValueError, FileExistsError) as e:
+            print(f"[!] {e}")
+            return 2
+        print(f"[OK] Created polyglot tool in {path} (edit tool.json and the program, then run 'octopussy tools')")
+        return 0
+    from octopussy.runtime import build_runtime
+    rt = build_runtime(cfg, connect_mcp=args.mcp, learning=False)
+    try:
+        print("=== Octopussy Registered Tools ===")
+        for t in rt.registry.definitions():
+            print(f"- {t.name} [{t.risk}, {t.source}]: {t.description}")
+            if args.schema:
+                print("  inputSchema: " + json.dumps(t.input_schema, ensure_ascii=False))
+        for err in rt.errors:
+            print(f"[WARN] {err}")
+    finally:
+        rt.close()
+    return 0
+
+
+def _print_activity(name):
+    def listener(phase, detail):
+        if phase in ("THOUGHT", "ACTING", "OBSERVATION", "BLOCKED", "SKILL", "LEARNING_ERROR"):
+            text = str(detail).replace("\n", " ")
+            print(f"  [{name}:{phase}] {text[:300]}")
+    return listener
+
+
+def _cmd_agent(args, cfg) -> int:
+    from octopussy.agents.react import ReACTAgent
+    from octopussy.runtime import build_runtime, console_approver
+    llm = create_llm_provider(cfg)
+    rt = build_runtime(cfg, llm=llm, approver=console_approver(), learning=not args.no_learn)
+    try:
+        for err in rt.errors:
+            print(f"[WARN] {err}")
+        allowed = [t.strip() for t in args.allow.split(",") if t.strip()] if args.allow else None
+        agent = ReACTAgent("Octopussy", llm, rt.registry, harness=rt.harness, allowed_tools=allowed,
+                           skills=rt.skills, learner=rt.learner, max_iterations=args.max_iterations)
+        agent.add_listener(_print_activity("octopussy"))
+        answer = agent.run(" ".join(args.task))
+        print("\n" + answer + "\n")
+        if rt.learner is not None:
+            pending = rt.learner.list_pending()
+            if pending:
+                print(f"[*] {len(pending)} learned skill(s) wait for review: octopussy skills pending")
+    finally:
+        rt.close()
+    return 0
+
+
+def _cmd_team(args, cfg) -> int:
+    from octopussy.multiagent import build_team, load_team_file
+    from octopussy.runtime import build_runtime, console_approver
+    llm = create_llm_provider(cfg)
+    rt = build_runtime(cfg, llm=llm, approver=console_approver(), learning=False)
+    try:
+        team = build_team(load_team_file(args.file), llm, rt.registry, harness=rt.harness, skills=rt.skills,
+                          listener=lambda n, p, d: _print_activity(n)(p, d))
+        result = team.run(" ".join(args.task))
+        print(f"\n=== {result.pattern} result (rounds: {result.rounds}"
+              f"{', stopped by budget' if result.stopped_by_budget else ''}) ===\n{result.answer}\n")
+        if args.transcript:
+            print("=== Transcript ===\n" + team.team.transcript.render())
+    finally:
+        rt.close()
+    return 0
+
+
+def _cmd_skills(args, cfg) -> int:
+    from octopussy.runtime import LEARNED_SKILLS, build_skill_library
+    from octopussy.skills.agentskills import validate_skill_dir
+    from octopussy.skills.learning import SkillLearner
+    if args.action == "validate":
+        if not args.target:
+            print("[!] usage: octopussy skills validate <folder>")
+            return 2
+        problems = validate_skill_dir(args.target)
+        print("[OK] valid Agent Skill" if not problems else "\n".join(f"[FAIL] {p}" for p in problems))
+        return 0 if not problems else 1
+    lib = build_skill_library(cfg)
+    learner = SkillLearner(llm=None, library=lib, learned_dir=LEARNED_SKILLS)
+    if args.action == "list":
+        for name in lib.names():
+            s = lib.get(name)
+            print(f"- {s.name} [{s.trust}]: {s.description}")
+        for err in lib.errors:
+            print(f"[WARN] {err}")
+        return 0
+    if args.action == "show":
+        s = lib.get(args.target or "")
+        if s is None:
+            print(f"[!] unknown skill '{args.target}'")
+            return 1
+        print(s.to_markdown())
+        return 0
+    if args.action == "pending":
+        items = learner.list_pending()
+        if not items:
+            print("No learned skills wait for review.")
+        for p in items:
+            print(f"- {p['name']}: {p['description']}\n  {p['path']}/SKILL.md")
+        return 0
+    if not args.target:
+        print(f"[!] usage: octopussy skills {args.action} <name>")
+        return 2
+    res = learner.approve(args.target) if args.action == "approve" else learner.reject(args.target)
+    print(f"[{res.status}] {res.name}: {res.reason or res.path}")
+    return 0 if res.status in ("approved",) or (args.action == "reject" and res.path) else 1
+
+
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

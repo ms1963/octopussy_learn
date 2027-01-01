@@ -25,9 +25,17 @@
     "enabled": true,
     "servers": [
       {
-        "name": "filesystem-server",
+        "name": "polyglot-examples",
         "transport": "stdio",
-        "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "./data"]
+        "command": [
+          "python3",
+          "-m",
+          "octopussy.mcp",
+          "--tools-dir",
+          "examples/polyglot_tools"
+        ],
+        "protocol_version": "2026-07-28",
+        "timeout": 30
       }
     ]
   },

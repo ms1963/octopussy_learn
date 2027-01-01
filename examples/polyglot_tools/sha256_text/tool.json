@@ -1,0 +1,14 @@
+{
+  "name": "sha256_text",
+  "description": "Compute the SHA-256 hex digest of a text (Bash tool, plain-text output).",
+  "risk": "safe",
+  "parameters": {
+    "type": "object",
+    "properties": {"text": {"type": "string", "description": "Text to hash (UTF-8)"}},
+    "required": ["text"],
+    "additionalProperties": false
+  },
+  "command": ["bash", "main.sh"],
+  "timeoutMs": 10000,
+  "requires": ["bash", "python3", "sha256sum"]
+}

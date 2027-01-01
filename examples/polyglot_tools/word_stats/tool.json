@@ -1,0 +1,17 @@
+{
+  "name": "word_stats",
+  "description": "Count characters, words and lines of a text and list the most frequent words (Python tool).",
+  "risk": "safe",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "text": {"type": "string", "description": "Text to analyse"},
+      "top": {"type": "integer", "description": "How many frequent words to list", "default": 3, "minimum": 1, "maximum": 50}
+    },
+    "required": ["text"],
+    "additionalProperties": false
+  },
+  "command": ["python3", "main.py"],
+  "timeoutMs": 10000,
+  "requires": ["python3"]
+}

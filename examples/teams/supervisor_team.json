@@ -1,0 +1,10 @@
+{
+  "pattern": "supervisor",
+  "supervisor": "boss",
+  "budget": {"max_rounds": 6, "max_delegations": 8, "max_seconds": 600},
+  "agents": [
+    {"name": "boss", "role": "supervisor", "instructions": "Split the task, delegate sub-tasks to the specialists and merge their results.", "tools": []},
+    {"name": "researcher", "role": "researcher", "instructions": "Collect facts from the wiki.", "tools": ["wiki_search"], "skills": true},
+    {"name": "coder", "role": "tool builder", "instructions": "Build small tools in Python, Node.js, Bash or C.", "tools": ["json_processor", "regex_search"], "skills": true}
+  ]
+}

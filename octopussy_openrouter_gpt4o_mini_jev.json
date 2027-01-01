@@ -19,20 +19,36 @@
     "confidence_threshold": 0.85,
     "temperature_scaling": 1.2,
     "calibration_window": 100,
-    "fast_path_intents": ["calculation", "query_status", "wiki_search", "help"]
+    "fast_path_intents": [
+      "calculation",
+      "query_status",
+      "wiki_search",
+      "help"
+    ]
   },
   "mcp": {
     "enabled": true,
     "servers": [
       {
-        "name": "filesystem-server",
+        "name": "polyglot-examples",
         "transport": "stdio",
-        "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "./data"]
+        "command": [
+          "python3",
+          "-m",
+          "octopussy.mcp",
+          "--tools-dir",
+          "examples/polyglot_tools"
+        ],
+        "protocol_version": "2026-07-28",
+        "timeout": 30
       },
       {
         "name": "remote-tools-service",
-        "transport": "http_sse",
-        "url": "http://localhost:3000/sse"
+        "transport": "http",
+        "url": "http://127.0.0.1:8765/mcp",
+        "auth_token_env": "OCTOPUSSY_MCP_TOKEN",
+        "protocol_version": "2026-07-28",
+        "timeout": 30
       }
     ]
   },
