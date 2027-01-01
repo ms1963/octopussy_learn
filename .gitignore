@@ -40,6 +40,10 @@ data/memory/
 data/sessions/
 data/episodic/
 data/cache/
+data/scheduler/
+data/state/
+data/auth/
+data/security/
 plugins/
 *.log
 
