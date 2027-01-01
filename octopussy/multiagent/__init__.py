@@ -30,23 +30,35 @@ _ROLE_KEYS = {
 }
 
 
-def build_team(config: Dict[str, Any], llm, tool_registry, harness=None, skills=None, listener=None):
-    """Create a pattern object from a team description (dict)."""
+def build_team(config: Dict[str, Any], llm, tool_registry, harness=None, skills=None, listener=None,
+               defaults=None):
+    """
+    Create a pattern object from a team description (dict). `defaults` is the `workflows`
+    section of the configuration (WorkflowsConfig): it caps the team size (max_agents),
+    sets the threads of the parallel pattern and the budget values a team file does not set.
+    """
     pattern = config.get("pattern")
     if pattern not in PATTERNS:
         raise ValueError(f"pattern must be one of {sorted(PATTERNS)}")
+    d_rounds = int(getattr(defaults, "max_rounds", 6))
+    d_deleg = int(getattr(defaults, "max_delegations", 12))
+    d_secs = float(getattr(defaults, "max_seconds", 600))
+    d_iter = int(getattr(defaults, "max_iterations", 6)) if defaults is not None else 6
+    max_agents = int(getattr(defaults, "max_agents", 0) or 0)
+    if max_agents and len(config.get("agents") or []) > max_agents:
+        raise ValueError(f"team has {len(config.get('agents') or [])} agents, workflows.max_agents allows {max_agents}")
     specs = []
     for a in config.get("agents") or []:
         tools = a.get("tools", [])
         specs.append(AgentSpec(
             name=str(a["name"]), role=str(a.get("role", a["name"])), instructions=str(a.get("instructions", "")),
-            allowed_tools=None if tools == "*" else list(tools), max_iterations=int(a.get("max_iterations", 6)),
+            allowed_tools=None if tools == "*" else list(tools), max_iterations=int(a.get("max_iterations", d_iter)),
             skills=skills if a.get("skills", False) else None,
         ))
     team = Team(specs, llm, tool_registry, harness=harness, listener=listener)
     b = config.get("budget") or {}
-    budget = Budget(max_rounds=int(b.get("max_rounds", 6)), max_delegations=int(b.get("max_delegations", 12)),
-                    max_seconds=float(b.get("max_seconds", 600)))
+    budget = Budget(max_rounds=int(b.get("max_rounds", d_rounds)), max_delegations=int(b.get("max_delegations", d_deleg)),
+                    max_seconds=float(b.get("max_seconds", d_secs)))
     kwargs = {k: config[k] for k in _ROLE_KEYS[pattern] if k in config}
     missing = [k for k in _ROLE_KEYS[pattern] if k not in kwargs]
     if missing:
@@ -55,6 +67,8 @@ def build_team(config: Dict[str, Any], llm, tool_registry, harness=None, skills=
         kwargs["order"] = list(config["order"])
     if pattern == "debate" and "rounds" in config:
         kwargs["rounds"] = int(config["rounds"])
+    if pattern == "parallel":
+        kwargs["max_threads"] = int(config.get("max_threads") or getattr(defaults, "parallel_workers", 4))
     return PATTERNS[pattern](team, budget=budget, **kwargs)
 
 

@@ -11,6 +11,7 @@ openrouter, ollama, lmstudio, llamacpp, mlx, openai, anthropic,
 generic_anthropic, generic_openai, groq, gemini, azure, aws
 """
 
+import logging
 import os
 import socket
 from urllib.parse import urlparse
@@ -47,6 +48,34 @@ class LLMNotConfiguredError(RuntimeError):
     """No usable LLM provider is configured. Octopussy never invents answers, so it stops here."""
 
 
+# Providers contributed by plugins (plugins/*.py exporting `octopussy_providers`).
+_CUSTOM_PROVIDERS: dict = {}
+
+
+def register_provider(name: str, provider_cls) -> None:
+    """Register a provider class under `name` (used for llm.provider / llm.fallback_provider)."""
+    _CUSTOM_PROVIDERS[(name or "").lower().strip()] = provider_cls
+
+
+def registered_providers() -> dict:
+    return dict(_CUSTOM_PROVIDERS)
+
+
+def _build_custom(provider_cls, model: str, base_url: Optional[str], api_key: Optional[str]):
+    """Instantiate a plugin provider with the keyword arguments its constructor accepts."""
+    import inspect
+    offered = {"model": model, "base_url": base_url, "api_key": api_key}
+    try:
+        params = inspect.signature(provider_cls).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if any(p.kind == p.VAR_KEYWORD for p in params.values()):
+        kwargs = offered
+    else:
+        kwargs = {k: v for k, v in offered.items() if k in params}
+    return provider_cls(**kwargs)
+
+
 def _is_placeholder(value: Optional[str]) -> bool:
     return bool(value) and any(p in value for p in _PLACEHOLDERS)
 
@@ -81,6 +110,11 @@ def build_single_provider(
     p_id = (provider_name or "").lower().strip()
     if not p_id or p_id == "none":
         return None, "no provider configured"
+    if p_id in _CUSTOM_PROVIDERS:
+        try:
+            return _build_custom(_CUSTOM_PROVIDERS[p_id], model, base_url, api_key), ""
+        except Exception as e:
+            return None, f"plugin provider '{p_id}' failed to start: {e}"
     profile = LLMConfigurator.get_provider_profile(p_id)
     if profile is None:
         return None, f"unknown provider '{provider_name}'"
@@ -221,14 +255,28 @@ def create_llm_provider(config: Optional[OctopussyConfig] = None, strict: bool =
     compatibility; Octopussy no longer has a non-strict (simulated) mode.
     """
     cfg = config or get_config()
+    # Plugins may define providers (octopussy_providers); load them before resolving names.
+    try:
+        from octopussy.runtime import load_plugins
+        load_plugins(cfg)
+    except Exception as e:                     # a broken plugin must not hide built-in providers
+        logging.getLogger("octopussy.llm.factory").warning("Plugins not loaded: %s", e)
     primary, p_reason = build_single_provider(cfg.llm.provider, cfg.llm.model, cfg.llm.base_url, cfg.llm.api_key)
     fallback, f_reason = (None, "")
+    extra = []
     if cfg.llm.fallback_provider:
-        fallback, f_reason = build_single_provider(
-            cfg.llm.fallback_provider, cfg.llm.fallback_model or "",
-            getattr(cfg.llm, "fallback_base_url", None), getattr(cfg.llm, "fallback_api_key", None))
+        fb_url = getattr(cfg.llm, "fallback_base_url", None)
+        fb_key = getattr(cfg.llm, "fallback_api_key", None)
+        fallback, f_reason = build_single_provider(cfg.llm.fallback_provider, cfg.llm.fallback_model or "",
+                                                   fb_url, fb_key)
+        # llm.fallback_models: further models of the fallback provider, tried in order.
+        for model in getattr(cfg.llm, "fallback_models", None) or []:
+            if model and model != cfg.llm.fallback_model:
+                prov, _ = build_single_provider(cfg.llm.fallback_provider, model, fb_url, fb_key)
+                if prov is not None:
+                    extra.append(prov)
 
-    chain = [p for p in (primary, fallback) if p is not None]
+    chain = [p for p in (primary, fallback) if p is not None] + extra
     if not chain:
         msg = f"No usable LLM provider. Primary '{cfg.llm.provider}': {p_reason}."
         if cfg.llm.fallback_provider:
@@ -236,6 +284,32 @@ def create_llm_provider(config: Optional[OctopussyConfig] = None, strict: bool =
         msg += " Run `octopussy configure-llm` or set the provider's API key."
         raise LLMNotConfiguredError(msg)
 
-    provider = FailoverLLMProvider(primary=chain[0], fallbacks=chain[1:])
+    provider = wrap_with_resilience(chain, cfg)
     set_active_llm_provider(provider)
     return provider
+
+
+def wrap_with_resilience(chain, cfg: Optional[OctopussyConfig] = None) -> FailoverLLMProvider:
+    """
+    Failover chain configured from the `resilience` section: one circuit breaker per
+    provider, exponential backoff retries per provider and a shared rate limiter.
+    """
+    from octopussy.resilience.backoff import ExponentialBackoffRetry
+    from octopussy.resilience.rate_limiter import SlidingWindowRateLimiter
+    from octopussy.security.token_budget import TokenBudgetExceededError
+
+    cfg = cfg or get_config()
+    res = cfg.resilience
+    retry = None
+    if res.max_retries > 0:
+        retry = ExponentialBackoffRetry(
+            max_retries=res.max_retries, base_delay=res.base_delay, max_delay=res.max_delay,
+            exponential_factor=res.exponential_factor, jitter=res.jitter,
+            retry_on_names=res.retry_on,
+            never_retry=(LLMNotConfiguredError, TokenBudgetExceededError, ValueError, TypeError,
+                         NotImplementedError))
+    limiter = SlidingWindowRateLimiter(res.max_requests, res.window_seconds) if res.max_requests > 0 else None
+    chain = list(chain)
+    return FailoverLLMProvider(primary=chain[0], fallbacks=chain[1:],
+                               failure_threshold=res.failure_threshold, recovery_time=res.recovery_time,
+                               retry=retry, rate_limiter=limiter)

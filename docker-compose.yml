@@ -1,5 +1,5 @@
-version: '3.8'
-
+# docker compose up -d                     console on http://localhost:8080 (login with OCTOPUSSY_ADMIN_KEY)
+# docker compose --profile ollama up -d    additionally a local Ollama server for the LLM
 services:
   octopussy:
     build:
@@ -8,22 +8,33 @@ services:
     container_name: octopussy-platform
     restart: unless-stopped
     ports:
-      - "8080:8080"
-      - "8000:8000"
+      - "127.0.0.1:8080:8080"          # web console; remove 127.0.0.1 only behind a TLS reverse proxy
+      - "127.0.0.1:8088:8088"          # inbound webhook (channels.webhook.enabled / OCTO_WEBHOOK_ENABLED)
     environment:
-      - OCTOPUSSY_ENV=production
       - OCTOPUSSY_DATA_DIR=/app/data
+      - OCTOPUSSY_ADMIN_KEY=${OCTOPUSSY_ADMIN_KEY:-}     # empty: a key is generated in /app/data/auth/admin_key.txt
+      - OCTO_SECRET_KEY=${OCTO_SECRET_KEY:-}             # empty: generated in /app/data/auth/secret_key
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
-      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      # To use only the Ollama service: add OCTO_LLM_PROVIDER=ollama and OCTO_LLM_MODEL=<pulled model>
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434}   # Ollama on the host: http://host.docker.internal:11434
+      - OCTO_WEBHOOK_ENABLED=${OCTO_WEBHOOK_ENABLED:-false}
+      - OCTO_WEBHOOK_HOST=0.0.0.0
+      - OCTO_WEBHOOK_SECRET=${OCTO_WEBHOOK_SECRET:-}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
     volumes:
       - octopussy-data:/app/data
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 5s
+      - ./plugins:/app/plugins:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # reach an Ollama server on the Linux host
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: octopussy-ollama
+    profiles: ["ollama"]
+    restart: unless-stopped
+    volumes:
+      - ollama-models:/root/.ollama
 
 volumes:
   octopussy-data:
-    driver: local
+  ollama-models:

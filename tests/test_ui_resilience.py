@@ -10,7 +10,14 @@ from octopussy.ui.server import run_server
 
 class TestUIResilience(unittest.TestCase):
     @classmethod
+    def tearDownClass(cls):
+        cls._state.stop()
+
+    @classmethod
     def setUpClass(cls):
+        from tests.support.isolation import IsolatedState
+        cls._state = IsolatedState(require_login=False)
+        cls._state.start()
         cls.port = 9188
         cls.server_thread = threading.Thread(target=run_server, kwargs={"host": "127.0.0.1", "port": cls.port}, daemon=True)
         cls.server_thread.start()

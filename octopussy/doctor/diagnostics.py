@@ -16,7 +16,8 @@ class SystemDoctor:
             "details": f"Python {sys.version.split()[0]}"
         })
         # Check storage
-        wiki_dir = os.environ.get("OCTOPUSSY_DATA_DIR", os.path.join(os.getcwd(), "data", "wiki"))
+        from octopussy.config import get_config
+        wiki_dir = get_config().wiki_path()
         try:
             os.makedirs(wiki_dir, exist_ok=True)
             test_f = os.path.join(wiki_dir, ".test_write")
@@ -34,6 +35,34 @@ class SystemDoctor:
             "check": "Built-in Tools",
             "status": "PASS",
             "details": f"{len(reg.list_tools())} tools registered: {', '.join(reg.list_tools())}"
+        })
+
+        # Plugins (plugins_dir): loaded files and import errors
+        cfg = get_config()
+        try:
+            from octopussy.runtime import load_plugins
+            manager = load_plugins(cfg)
+            if manager is None:
+                state = "disabled" if not cfg.plugins_enabled else f"no folder {cfg.plugins_path()}"
+                reports.append({"check": "Plugins", "status": "PASS", "details": state})
+            else:
+                details = (f"{len(manager.loaded_files)} file(s), {len(manager.custom_tools)} tool(s), "
+                           f"{len(manager.custom_llm_providers)} provider(s), "
+                           f"{len(manager.custom_channel_adapters)} channel(s) from {cfg.plugins_path()}")
+                if manager.errors:
+                    details += "; errors: " + "; ".join(manager.errors)
+                reports.append({"check": "Plugins", "status": "WARN" if manager.errors else "PASS",
+                                "details": details})
+        except Exception as e:
+            reports.append({"check": "Plugins", "status": "WARN", "details": f"Plugin check failed: {e}"})
+
+        # Web console access
+        sec = cfg.security
+        reports.append({
+            "check": "Web Console Login",
+            "status": "PASS" if sec.require_login else "WARN",
+            "details": ("API key login required" if sec.require_login
+                        else "login disabled: only bind the console to 127.0.0.1"),
         })
 
         # Check configured LLM Provider connectivity

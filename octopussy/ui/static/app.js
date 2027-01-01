@@ -1,3 +1,22 @@
+// Login: every API call that answers 401 sends the browser to the login page.
+(function installAuthAwareFetch() {
+  const plainFetch = window.fetch.bind(window);
+  window.fetch = async function(input, init) {
+    const res = await plainFetch(input, Object.assign({credentials: 'same-origin'}, init || {}));
+    const url = (typeof input === 'string') ? input : (input && input.url) || '';
+    if (res.status === 401 && url.indexOf('/api/login') === -1) {
+      window.location.href = '/login';
+    }
+    return res;
+  };
+})();
+
+async function logout() {
+  try { await fetch('/api/logout', {method: 'POST'}); } catch (e) {}
+  window.location.href = '/login';
+}
+window.logout = logout;
+
 
     // Concurrent Sessions Toggle logic
     let concurrentSessionsEnabled = true;
@@ -1448,6 +1467,21 @@ function safeStorageGet(key, fallback) {
     });
 
     (async function init() {
+      try {
+        const meRes = await fetch('/api/me');
+        if (meRes.ok) {
+          const me = await meRes.json();
+          if (me.login_required) {
+            if (!me.admin) currentUserId = me.user;
+            const panel = document.getElementById('login-panel');
+            const info = document.getElementById('login-info');
+            if (panel) panel.style.display = '';
+            if (info) info.textContent = `Signed in: ${me.user} (${me.role})`;
+          }
+        }
+      } catch (e) {
+        console.warn("Login info warning:", e);
+      }
       try {
         await Promise.allSettled([loadUsers(), loadSessions()]);
       } catch (e) {

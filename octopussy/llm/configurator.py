@@ -355,7 +355,7 @@ class LLMConfigurator:
                 "servers": []
             },
             "plugins_dir": "plugins",
-            "wiki_dir": "data/wiki",
+            "data_dir": "data",
             "log_level": "INFO"
         }
         return config_obj

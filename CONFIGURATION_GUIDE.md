@@ -9,10 +9,10 @@
 6. [Harness](#6-harness)
 7. [Tools](#7-tools)
 8. [Agent Skills and self-learning](#8-agent-skills-and-self-learning)
-9. [Channels, scheduler, speech, web search](#9-channels-scheduler-speech-web-search)
-10. [Web UI API and appearance](#10-web-ui-api-and-appearance)
+9. [Channels, listeners, inbound webhook, scheduler](#9-channels-listeners-inbound-webhook-scheduler)
+10. [Web UI: login, users, API, appearance](#10-web-ui-login-users-api-appearance)
 11. [Code layout and tests](#11-code-layout-and-tests)
-12. [Known limitations](#12-known-limitations)
+12. [Data folder, persistence, plugins, Docker](#12-data-folder-persistence-plugins-docker)
 
 ---
 
@@ -27,16 +27,24 @@ From highest to lowest priority:
 
 A `.env` file is not loaded by Python itself. `docker compose` reads it only to fill `${...}` in the compose files.
 
-`config.yaml` in the repository is **not loaded** unless you pass it explicitly, and many of its sections are not used by the code (see [Known limitations](#12-known-limitations)).
+`config.yaml` in the repository is loaded only when you pass it (`-c config.yaml` or `OCTOPUSSY_CONFIG=config.yaml`). Both files use the same loader: every section described below works in both, in JSON or YAML. Keys may also sit inside a `system` block (`system.data_dir`, `system.plugins_dir`, `system.log_level`, ...).
+
+Values can refer to environment variables: `"${NAME}"` or `"${NAME:default}"`. A value that is only an unset reference becomes empty, so a key never has to be written into the file.
+
+Relative paths in the file are resolved against the folder of the file, not against the current folder. An invalid value (for example `workflows.default_engine: "magic"` or `security.budget_period: "weekly"`) stops the start with an error.
 
 ---
 
 ## 2. `octopussy.json`
 
-These are the keys the loader reads:
+These are the keys the loader reads (all optional):
 
 ```json
 {
+  "data_dir": "data",
+  "plugins_dir": "plugins",
+  "plugins_enabled": true,
+  "log_level": "INFO",
   "llm": {
     "provider": "openrouter",
     "model": "openai/gpt-4o-mini",
@@ -54,9 +62,45 @@ These are the keys the loader reads:
   "harness": { "max_risk": "moderate", "deny_tools": [], "max_tool_calls": 25, "max_output_chars": 20000 },
   "learning": { "enabled": true, "auto_approve": false, "allow_scripts": false },
   "tools_dirs": ["tools"],
-  "skills_dirs": ["skills", "data/skills"]
+  "skills_dirs": ["skills"],
+  "resilience": {
+    "circuit_breaker": { "failure_threshold": 3, "recovery_time": 30 },
+    "backoff": { "max_retries": 1, "base_delay": 0.5, "max_delay": 10, "exponential_factor": 2, "jitter": true, "retry_on": [] },
+    "rate_limiter": { "max_requests": 120, "window_seconds": 60 }
+  },
+  "memory": { "wiki_dir": "", "auto_synthesis": true, "working_memory": { "max_turns": 30 }, "sessions_dir": "" },
+  "workflows": { "default_engine": "react", "max_iterations": 8, "max_plan_steps": 5, "max_agents": 8,
+                 "parallel_workers": 4, "max_rounds": 6, "max_delegations": 12, "max_seconds": 600 },
+  "channels": {
+    "webhook": { "enabled": false, "bind_host": "127.0.0.1", "port": 8088, "path": "/webhook",
+                 "secret": "${OCTO_WEBHOOK_SECRET}", "outbound_url": null },
+    "telegram": { "enabled": false, "bot_token": "${TELEGRAM_BOT_TOKEN}", "poll_interval": 2, "allowed_chat_ids": [] },
+    "email": { "enabled": false, "smtp_host": null, "smtp_port": 587, "imap_host": null, "imap_port": 993,
+               "username": null, "password": "${SMTP_PASSWORD}", "from_addr": null, "poll_interval": 30,
+               "allowed_senders": [] },
+    "poll_adapters": []
+  },
+  "scheduler": { "enabled": true, "persistence_path": "", "tick_interval": 1.0 },
+  "security": {
+    "require_login": true, "secret_key": "${OCTO_SECRET_KEY}", "session_hours": 12,
+    "enforce_rbac": true, "user_max_risk": "moderate",
+    "per_user_token_budget": 100000, "global_token_budget": 1000000, "budget_period": "monthly",
+    "redact_pii": true, "max_input_chars": 50000, "allowed_domains": []
+  }
 }
 ```
+
+| Section | What it controls |
+|---|---|
+| `data_dir` | Folder for all runtime data (see [section 12](#12-data-folder-persistence-plugins-docker)); `OCTOPUSSY_DATA_DIR` wins |
+| `resilience` | Every LLM call: circuit breaker per provider, retries with backoff (`retry_on`: exception class names, empty = all), rate limit (`max_requests: 0` = none) |
+| `memory` | Wiki folder (empty = `<data_dir>/wiki`), `INDEX.md` refresh, turns of a session sent as context, sessions folder |
+| `workflows` | Agent used by web UI, `run`, `agent`, scheduler and channels (`react` or `plan_execute`), step limits, defaults and maximum size of `octopussy team` |
+| `channels` | Inbound webhook, Telegram and e-mail listeners ([section 9](#9-channels-listeners-inbound-webhook-scheduler)) |
+| `scheduler` | On/off, file of the persisted tasks, tick |
+| `security` | Login, roles, token budgets, PII redaction, input size, hosts the network tools may reach ([section 10](#10-web-ui-login-users-api-appearance)) |
+
+The older key names of `config.yaml` are understood as well: `memory.wiki.root_path`, `security.token_budget_default` / `token_budget_global`, `scheduler.engine_enabled`, `subagent_limit` (= `workflows.max_agents`), `workflows.coordinator.parallel_workers`, `redact_pii_and_secrets`. `security.enable_guardrails: false` is ignored with a warning.
 
 Do not put API keys into the file; use environment variables.
 
@@ -171,7 +215,10 @@ Without `OCTOPUSSY_ADMIN_KEY` the HTTP server generates a key and prints it.
 
 Every agent run passes through the harness. Configuration cannot switch the guardrails off.
 
-- `max_risk` (`safe`, `moderate`, `dangerous`; default `moderate`): tools up to this level run directly, higher ones need approval. The CLI asks on the console; `agent --allow <tools>` restricts the run to an allow list. The web UI and the scheduler have no approver, so such calls are refused there.
+- `max_risk` (`safe`, `moderate`, `dangerous`; default `moderate`): tools up to this level run directly, higher ones need approval. The CLI asks on the console; `agent --allow <tools>` restricts the run to an allow list. The web UI, the scheduler, the channel listeners and the webhook have no approver, so such calls are refused there.
+- Roles (`security.enforce_rbac`, default on): runs of role `user` (web UI users, scheduler, Telegram/e-mail/webhook senders) may use tools only up to the lower of `max_risk` and `security.user_max_risk`, and never get an approver. Role `admin` (web UI admins, the local CLI) gets `max_risk`.
+- `security.allowed_domains`: if not empty, `http_request`, `web_fetch` and `web_search` refuse every other host (`*.example.com` matches subdomains).
+- Token budgets apply to every run: see [section 10](#10-web-ui-login-users-api-appearance).
 - `deny_tools`: never available.
 - `max_tool_calls`: limit per run.
 - `max_output_chars`: longer tool output is truncated.
@@ -236,39 +283,122 @@ Multi-agent teams are described in JSON or YAML; see `examples/teams/` and `octo
 
 ---
 
-## 9. Channels, scheduler, speech, web search
+## 9. Channels, listeners, inbound webhook, scheduler
 
-A channel is active only when its required variable is set. An unconfigured channel refuses to send.
+### Sending
+
+A channel can send only when it is configured; an unconfigured channel refuses to send.
 
 | Channel | Required | Optional |
 |---|---|---|
-| Telegram | `TELEGRAM_BOT_TOKEN` | – |
-| E-mail | `SMTP_HOST` | `SMTP_PORT` (587), `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `IMAP_HOST` |
-| Webhook (outbound) | `OCTO_WEBHOOK_URL` | `OCTO_WEBHOOK_SECRET`: header `X-Octopussy-Signature: sha256=<HMAC of the body>` |
+| Telegram | `channels.telegram.bot_token` or `TELEGRAM_BOT_TOKEN` | – |
+| E-mail | `channels.email.smtp_host` or `SMTP_HOST` | `smtp_port`/`SMTP_PORT` (587), `username`/`SMTP_USER`, `password`/`SMTP_PASSWORD`, `from_addr`/`SMTP_FROM`, `imap_host`/`IMAP_HOST`, `imap_port`/`IMAP_PORT` |
+| Webhook (outbound) | `channels.webhook.outbound_url` or `OCTO_WEBHOOK_URL` | `OCTO_WEBHOOK_SECRET`: header `X-Octopussy-Signature: sha256=<HMAC of the body>` |
 
-- **Own channel:** subclass `BaseChannelAdapter` (`send`, `receive`) from `octopussy.channels.gateway` and register it with `register_adapter(name, adapter)`.
-- **Scheduler:** runs inside the web UI process. Agent tasks use the real LLM without an approver. Unknown actions are marked as failed. Tasks are kept in memory and are lost on restart.
+### Answering incoming messages (listeners)
+
+With `channels.telegram.enabled` (`OCTO_TELEGRAM_ENABLED=true`) or `channels.email.enabled` (`OCTO_EMAIL_ENABLED=true`) a background listener polls the channel (Telegram `getUpdates`, IMAP `UNSEEN`), runs the agent for each message and sends the answer back (e-mail with subject `Re: ...`).
+
+- Only allowed senders get an answer: `telegram.allowed_chat_ids` (`OCTO_TELEGRAM_ALLOWED`, comma-separated) and `email.allowed_senders` (`OCTO_EMAIL_ALLOWED`; exact address, `*@example.com` or `*`). An empty list means **nobody**; other senders are logged and ignored.
+- Each sender is a user of role `user` with its own token budget (`telegram:<chat id>`, `email:<address>`).
+- If the agent fails, the sender gets a short failure notice; details stay in the log.
+- Plugin channels listed in `channels.poll_adapters` are polled and answered the same way.
+
+The listeners run inside `octopussy ui` (unless `--no-services`) and inside `octopussy serve` (services without the web console).
+
+### Inbound webhook
+
+With `channels.webhook.enabled` (`OCTO_WEBHOOK_ENABLED=true`) Octopussy listens on `bind_host:port` (default `127.0.0.1:8088`, `OCTO_WEBHOOK_HOST`, `OCTO_WEBHOOK_PORT`):
+
+```bash
+BODY='{"sender": "ci-bot", "text": "Summarize the wiki page ArchitecturePattern"}'
+SIG="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$OCTO_WEBHOOK_SECRET" | cut -d' ' -f2)"
+curl -s -X POST http://127.0.0.1:8088/webhook -H "X-Octopussy-Signature: $SIG" -d "$BODY"
+# {"reply": "...", "status": "answered"}
+```
+
+- A secret is required (`channels.webhook.secret` / `OCTO_WEBHOOK_SECRET`); without it the webhook does not start. Requests without a valid signature get HTTP 401.
+- `GET /health` answers without signature. Bodies over 1 MB get 413; an agent failure gets 503.
+- With `outbound_url` the reply is also posted (signed) to that URL.
+- The caller `sender` runs as `webhook:<sender>` with role `user` and its own budget.
+- Use `0.0.0.0` only behind a TLS reverse proxy.
+
+### Scheduler
+
+- Runs inside `octopussy ui` and `octopussy serve` when `scheduler.enabled` is true.
+- Tasks are saved in `scheduler.persistence_path` (default `<data_dir>/scheduler/tasks.json`) and loaded again on start.
+- Agent tasks use the real LLM as user `scheduler` (role `user`, own budget) without an approver. Unknown actions are marked as failed.
+
+### Own channel
+
+Subclass `BaseChannelAdapter` (`send`, `receive`) from `octopussy.channels.gateway` and either register it with `register_adapter(name, adapter)` or export it from a plugin (`octopussy_channels`, [section 12](#12-data-folder-persistence-plugins-docker)).
+
+### Speech and web search
+
 - **Speech tools:** output needs `espeak-ng`, `espeak` or `pico2wave`; input needs `faster-whisper`, `whisper` or your own `OCTO_STT_COMMAND` (`OCTO_STT_MODEL` picks the Whisper model). The voice button in the UI uses the browser instead.
 - **Web search:** `OCTO_SEARXNG_URL` if set (the instance must allow JSON output), otherwise DuckDuckGo. Errors are reported, no results are made up.
 
 ---
 
-## 10. Web UI API and appearance
+## 10. Web UI: login, users, API, appearance
 
-Start: `python3 -m octopussy.cli ui [--host 127.0.0.1] [--port 8080]`. There is **no authentication**.
+Start: `python3 -m octopussy.cli ui [--host 127.0.0.1] [--port 8080] [--no-services]`. The default host is `127.0.0.1`.
+
+### Login
+
+`security.require_login` is on by default (`OCTOPUSSY_REQUIRE_LOGIN=false` switches it off; then the console is a single-user admin console and should stay on `127.0.0.1`).
+
+- The admin key comes from `OCTOPUSSY_ADMIN_KEY` (at least 16 characters). Without it, the first start generates one and writes it to `<data_dir>/auth/admin_key.txt` (file mode 0600).
+- The browser shows a login page; after login an HttpOnly, `SameSite=Strict` cookie signed with `security.secret_key` (`OCTO_SECRET_KEY`; empty = random key in `<data_dir>/auth/secret_key`) is valid for `session_hours`.
+- Scripts send the key as `Authorization: Bearer <key>` or `X-API-Key: <key>`.
+- Users are stored in `<data_dir>/auth/users.json` (0600) with a SHA-256 digest of the key, never the key itself.
+
+### Users and roles
+
+```bash
+python3 -m octopussy.cli users add alice            # prints the new key once
+python3 -m octopussy.cli users add bob --role admin
+python3 -m octopussy.cli users list
+python3 -m octopussy.cli users rotate alice         # new key, the old one stops working
+python3 -m octopussy.cli users deactivate alice     # or: activate
+```
+
+The same is possible in the web UI for admins (`POST /api/auth/users`).
+
+| Role | May |
+|---|---|
+| `admin` | everything: users, MCP servers, tool permissions, global LLM settings, scheduler, channels, diagnosis, all sessions |
+| `user` | own sessions and tasks, session LLM settings; tools up to `security.user_max_risk`; no admin endpoints (HTTP 403) |
+
+### Token budgets
+
+Every LLM call of the web UI, the CLI (`run`, `agent`, `team`, user `OCTOPUSSY_USER` or `cli:<login>`), the scheduler, the listeners and the webhook is booked on the user's budget. Before a call Octopussy checks that it still fits; afterwards it books the tokens the provider reports (or an estimate of 4 characters per token if it reports none).
+
+- `per_user_token_budget` (`OCTO_USER_TOKEN_BUDGET`), `global_token_budget` (`OCTO_GLOBAL_TOKEN_BUDGET`); `0` = unlimited.
+- `budget_period`: `daily`, `monthly` or `total`. Usage is stored in `<data_dir>/security/token_usage.json`.
+- An exhausted budget gives HTTP 429 in the web UI and exit code 2 in `run`/`agent`.
+- Check: `python3 -m octopussy.cli budget [user]` or `GET /api/budget`.
+
+### API
+
+All `/api/*` paths need a login when `require_login` is on (HTTP 401 otherwise). "Admin" = admin role required.
 
 | Method and path | Purpose |
 |---|---|
-| `GET /health` | Process is alive (does not check the LLM) |
+| `GET /health` | Process is alive (no login, does not check the LLM) |
+| `POST /api/login`, `POST /api/logout` | `{"api_key": "..."}` sets / clears the cookie |
+| `GET /api/me` | Signed-in user and role |
+| `GET /api/budget` | Own usage and remaining tokens (admins: statistics of all users) |
+| `GET`, `POST /api/auth/users` | Admin. List; `{"action": "create"\|"rotate"\|"deactivate"\|"activate", "username": "...", "role": "user"}` |
 | `GET /api/status` | Real provider check |
 | `GET /api/llm/providers` | Supported providers |
-| `POST /api/execute` | Run a task: `{"task": "...", "session_id": "default"}` |
-| `GET /api/tools`, `POST /api/tools/permissions` | List tools; `{"disabled": ["shell"]}` |
-| `GET`, `POST /api/mcp/servers` | List or connect MCP servers |
-| `GET /api/adapters` (`?probe=1`), `POST /api/adapters/configure` | Channels |
-| `GET`, `POST /api/sessions`, `GET /api/sessions/history`, `POST /api/sessions/delete` | Sessions |
-| `POST /api/llm/configure` | LLM settings, `scope` = `session` or `global` |
-| `GET`, `POST /api/scheduler`, `POST /api/scheduler/run_now`, `/delete` | Scheduled tasks |
+| `POST /api/execute` | Run a task: `{"task": "...", "session_id": "..."}` (HTTP 429 when the budget is used up) |
+| `GET /api/tools`, `POST /api/tools/permissions` | List tools; admin: `{"disabled": ["shell"]}` (persisted) |
+| `GET`, `POST /api/mcp/servers`, `POST /api/mcp/servers/delete` | List; admin: connect (persisted) or remove `{"name": "..."}` |
+| `GET /api/adapters` (`?probe=1`), `POST /api/adapters/configure` | Channels (configure: admin) |
+| `GET`, `POST /api/sessions`, `GET /api/sessions/history`, `POST /api/sessions/delete` | Own sessions (admins: all) |
+| `POST /api/llm/configure` | LLM settings, `scope` = `session` or `global` (global: admin) |
+| `GET`, `POST /api/scheduler`, `POST /api/scheduler/run_now`, `/delete` | Scheduled tasks (changes: admin, persisted) |
 
 Colors are CSS variables in `:root` of `octopussy/ui/static/styles.css` (for example `--bg`, `--card-bg`, `--accent-cyan`, `--text`). Edit them and reload the page.
 
@@ -305,12 +435,48 @@ The tests use the doubles in `tests/support/mock_llm.py` and need no model or ke
 
 ---
 
-## 12. Known limitations
+## 12. Data folder, persistence, plugins, Docker
 
-- The web UI has no login.
-- Data paths (`data/wiki`, `data/skills`, `data/agents`) are relative to the current folder. `OCTOPUSSY_DATA_DIR` only affects the doctor checks; the `wiki_dir` setting is not applied to the wiki tools.
-- The `system`, `memory` and `security` blocks of `octopussy.json`, and the `resilience`, `workflows`, `channels`, `scheduler` and `security` sections of `config.yaml`, do not configure the agent runtime.
-- RBAC and token budgets exist as modules but are not applied to web UI or CLI agent runs. Set spending limits at your provider.
-- Plugins in `plugins/` are not loaded automatically.
-- There is no inbound HTTP endpoint for webhooks and no background loop that answers incoming Telegram or e-mail messages.
-- MCP servers added in the UI, tool permissions and scheduled tasks are lost on restart.
+### Data folder
+
+All runtime data is kept below one folder: `OCTOPUSSY_DATA_DIR`, else `data_dir` of the configuration (relative to the file), else `data` in the current folder.
+
+| Path below the data folder | Content | Overridden by |
+|---|---|---|
+| `wiki/` | LLM wiki (wiki tools, MCP server, doctor, scheduler) | `memory.wiki_dir`, `OCTOPUSSY_WIKI_DIR` |
+| `skills/` | Learned skills and `_pending` proposals | – |
+| `agents/` | Agents created with `create_agent` | – |
+| `sessions/` | Web UI sessions | `memory.sessions_dir`, `OCTO_SESSIONS_DIR` |
+| `auth/` | `users.json`, generated `admin_key.txt` and `secret_key` (0600) | `OCTOPUSSY_ADMIN_KEY`, `OCTO_SECRET_KEY` |
+| `security/token_usage.json` | Token budgets | – |
+| `state/mcp_servers.json` | MCP servers added in the web UI | – |
+| `state/tool_permissions.json` | Tools disabled in the web UI | – |
+| `scheduler/tasks.json` | Scheduled tasks | `scheduler.persistence_path` |
+
+Everything in this table survives a restart. Back up the data folder; keep `auth/` private.
+
+### Plugins
+
+Python files in `plugins/` (`plugins_dir`, `OCTOPUSSY_PLUGINS_DIR`) are loaded automatically by `ui`, `serve`, `run`, `agent` and `team`; `plugins_enabled: false` switches this off. A plugin may export:
+
+- `octopussy_tools`: list of `@tool` functions or `BaseTool` objects. They pass the harness like built-in tools.
+- `octopussy_providers`: `{"name": BaseLLMProvider subclass}`; select it with `llm.provider: "name"`. The constructor receives `model`, `base_url` and `api_key` if it accepts them.
+- `octopussy_channels`: `{"name": BaseChannelAdapter object}`; add the name to `channels.poll_adapters` to have its messages answered.
+
+A plugin that fails to import is skipped and reported in the log and in `octopussy doctor`. Plugins run with the rights of the Octopussy process. Example: `cp examples/plugins/text_stats_plugin.py plugins/`.
+
+### Docker
+
+```bash
+export OCTOPUSSY_ADMIN_KEY=$(python3 -c "import secrets; print(secrets.token_urlsafe(24))")
+docker compose up -d                                   # console on http://127.0.0.1:8080
+docker compose --profile ollama up -d                  # plus an Ollama container
+docker compose exec ollama ollama pull qwen2.5:3b
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml --profile ollama up -d   # Ollama with NVIDIA GPU
+```
+
+- The image contains the program, `skills/`, `examples/`, `plugins/`, `octopussy.json` and `config.yaml`; it runs as a non-root user. `requirements.txt` must install, otherwise the build fails.
+- The console listens on `0.0.0.0:8080` inside the container with login required; compose publishes it on `127.0.0.1:8080` only.
+- Port 8088 is the inbound webhook (`OCTO_WEBHOOK_ENABLED=true`, `OCTO_WEBHOOK_SECRET=...`).
+- `/app/data` is a volume; `./plugins` is mounted read-only.
+- To use only the Ollama container as LLM, set `OCTO_LLM_PROVIDER=ollama` and `OCTO_LLM_MODEL=<pulled model>` in the `environment` of the `octopussy` service. An Ollama server on the host is reachable as `http://host.docker.internal:11434`.

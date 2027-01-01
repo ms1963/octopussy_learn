@@ -1,38 +1,39 @@
-# Multi-stage Dockerfile for Octopussy Agentic AI Platform
-FROM python:3.12-slim AS base
+# Octopussy Agentic AI Platform
+FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    OCTOPUSSY_DATA_DIR=/app/data
+    PYTHONPATH=/app \
+    OCTOPUSSY_DATA_DIR=/app/data \
+    OCTOPUSSY_CONFIG=/app/octopussy.json
 
 WORKDIR /app
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy requirements and project files
+# Optional packages (requests, pyyaml); a failing install must fail the build.
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt || true
+RUN pip install --no-cache-dir -r requirements.txt
 
+# Program, bundled skills, examples (polyglot tools, example MCP server), plugins folder, configuration
 COPY octopussy/ /app/octopussy/
-COPY tests/ /app/tests/
-COPY README.md /app/
+COPY skills/ /app/skills/
+COPY examples/ /app/examples/
+COPY plugins/ /app/plugins/
+COPY octopussy.json config.yaml README.md /app/
 
-# Create data directories
-RUN mkdir -p /app/data/wiki
+# Runtime state (users, budgets, sessions, wiki, scheduler tasks, MCP servers) lives in the volume.
+RUN mkdir -p /app/data /app/tools && useradd --create-home --uid 1000 octopussy \
+    && chown -R octopussy:octopussy /app/data /app/tools
+USER octopussy
+VOLUME ["/app/data"]
 
-# Set environment
-ENV PYTHONPATH=/app
+# 8080 web console, 8088 inbound webhook (only when channels.webhook is enabled)
+EXPOSE 8080 8088
 
-# Expose Web UI port and MCP server port
-EXPOSE 8080 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD curl -fs http://localhost:8080/health || exit 1
 
-# Health check against built-in UI health endpoint
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-  CMD curl -f http://localhost:8080/health || exit 1
-
-# Default command starts the web UI
-CMD ["python", "-m", "octopussy.cli", "ui"]
+# Inside the container the console must listen on all interfaces; login is required by default.
+CMD ["python", "-m", "octopussy.cli", "ui", "--host", "0.0.0.0", "--port", "8080"]

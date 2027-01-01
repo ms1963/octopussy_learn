@@ -16,6 +16,8 @@ Provides:
 - Live LLM Provider & Model Connection Status (Online / Offline / Auth)
 - Every task runs through the guarded ReACT agent (harness, tools, MCP, skills); Jev only adds a routing hint
 - Full REST endpoints
+- Login with API keys (security.require_login), roles "admin"/"user" (security.enforce_rbac),
+  token budgets per user, MCP servers / tool permissions persisted in <data_dir>/state
 """
 
 import os
@@ -23,6 +25,8 @@ import json
 import time
 import logging
 import threading
+import secrets
+from http.cookies import SimpleCookie
 try:
     from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 except ImportError:
@@ -40,14 +44,90 @@ from octopussy.memory.session import SessionManager, Session
 from octopussy.scheduler.engine import TaskScheduler
 from octopussy.scheduler.patterns import AutonomousSchedulerPatterns
 from octopussy.channels.gateway import ChannelGateway
+from octopussy.security.auth import AuthManager, User
+from octopussy.security.token_budget import TokenBudgetExceededError
+from octopussy import state as persisted_state
 
 logger = logging.getLogger("octopussy.ui")
 
 session_mgr = SessionManager.get_instance()
 scheduler = TaskScheduler.get_instance()
-scheduler.start()
+if get_config().scheduler.enabled:
+    scheduler.start()
 gateway = ChannelGateway.get_instance()
-DISABLED_TOOLS = set()
+# Tool permissions set in the UI survive a restart (<data_dir>/state/tool_permissions.json).
+DISABLED_TOOLS = set(persisted_state.load_disabled_tools(get_config()))
+
+# ---------------------------------------------------------------------------
+# Login and roles. REQUIRE_LOGIN None = follow security.require_login
+# (OCTOPUSSY_REQUIRE_LOGIN); True/False overrides it (tests, embedding).
+# ---------------------------------------------------------------------------
+REQUIRE_LOGIN = None
+SESSION_COOKIE = "octo_session"
+_AUTH = None
+_AUTH_LOCK = threading.RLock()
+_SECRET = None
+# Without login the console is a local single-user tool: the caller acts as admin.
+LOCAL_ADMIN = User(user_id="local", username="local", role="admin", api_key="")
+
+# POST endpoints that change the whole installation: admin only when security.enforce_rbac.
+ADMIN_POST_PATHS = (
+    "/api/mcp/servers", "/api/mcp/servers/delete", "/api/config", "/api/scheduler",
+    "/api/scheduler/run_now", "/api/scheduler/delete", "/api/scheduler/pattern/recurring",
+    "/api/scheduler/pattern/onetime", "/api/scheduler/pattern/event_email_telegram",
+    "/api/scheduler/event/trigger", "/api/tools/permissions", "/api/adapters/configure",
+    "/api/diagnose", "/api/auth/users",
+)
+ADMIN_GET_PATHS = ("/api/diagnose", "/api/auth/users")
+
+
+def login_required() -> bool:
+    if REQUIRE_LOGIN is not None:
+        return bool(REQUIRE_LOGIN)
+    return bool(get_config().security.require_login)
+
+
+def get_auth() -> AuthManager:
+    """User store <data_dir>/auth/users.json; the admin key comes from OCTOPUSSY_ADMIN_KEY or admin_key.txt."""
+    global _AUTH
+    with _AUTH_LOCK:
+        if _AUTH is None:
+            cfg = get_config()
+            _AUTH = AuthManager(store_path=cfg.data_path("auth", "users.json"))
+            if _AUTH.generated_admin_key_file:
+                logger.warning("First start: admin API key written to %s", _AUTH.generated_admin_key_file)
+        return _AUTH
+
+
+def reset_auth() -> None:
+    """Forget the loaded user store and cookie secret (the next request reloads them)."""
+    global _AUTH, _SECRET
+    with _AUTH_LOCK:
+        _AUTH = None
+        _SECRET = None
+
+
+def _cookie_secret() -> str:
+    """security.secret_key (OCTO_SECRET_KEY), else a random key kept in <data_dir>/auth/secret_key."""
+    global _SECRET
+    with _AUTH_LOCK:
+        if _SECRET:
+            return _SECRET
+        cfg = get_config()
+        if cfg.security.secret_key:
+            _SECRET = cfg.security.secret_key
+            return _SECRET
+        path = cfg.data_path("auth", "secret_key")
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                _SECRET = f.read().strip()
+        except OSError:
+            _SECRET = ""
+        if len(_SECRET) < 32:
+            from octopussy.security.auth import _write_private
+            _SECRET = secrets.token_hex(32)
+            _write_private(path, _SECRET + "\n")
+        return _SECRET
 
 # ---------------------------------------------------------------------------
 # Shared agent runtime: built-in + polyglot tools, MCP servers, skills, harness.
@@ -87,6 +167,8 @@ def get_runtime():
             rt = build_runtime(cfg, llm=None, approver=None, connect_mcp=False, learning=False)
             for err in rt.errors:
                 logger.warning(err)
+            # MCP servers added in the UI earlier (<data_dir>/state/mcp_servers.json).
+            persisted_state.apply_persisted_mcp_servers(cfg)
             if cfg.mcp.enabled:
                 for srv in cfg.mcp.servers:
                     try:
@@ -160,6 +242,12 @@ HTML_CONTENT = """<!DOCTYPE html>
       <select id="user-select" class="user-select" onchange="onUserChanged()">
         <option value="default_user">default_user</option>
       </select>
+    </div>
+    <div class="user-panel" id="login-panel" style="display:none;">
+      <div class="user-header">
+        <span id="login-info">Signed in</span>
+        <span style="font-size: 0.65rem; color: var(--accent-cyan); cursor: pointer;" onclick="logout()">LOG OUT</span>
+      </div>
     </div>
 
     <!-- Multi-Session Management -->
@@ -557,7 +645,52 @@ HTML_CONTENT = """<!DOCTYPE html>
     </div>
   </div>
 
-  <script src="/static/app.js?v=3"></script>
+  <script src="/static/app.js?v=4"></script>
+</body>
+</html>
+"""
+
+
+LOGIN_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Octopussy - Login</title>
+<style>
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+         background:#0b1020; color:#e6e9f5; font-family: system-ui, -apple-system, Segoe UI, sans-serif; }
+  .card { width:360px; padding:32px; border-radius:16px; background:rgba(255,255,255,0.06);
+          border:1px solid rgba(255,255,255,0.12); }
+  h1 { margin:0 0 8px; font-size:22px; }
+  p { margin:0 0 20px; color:#aab1cc; font-size:14px; line-height:1.4; }
+  input { width:100%; box-sizing:border-box; padding:10px 12px; border-radius:8px; border:1px solid #3a4160;
+          background:#121831; color:#e6e9f5; font-size:14px; }
+  button { margin-top:16px; width:100%; padding:10px; border:0; border-radius:8px; background:#5b7cfa;
+           color:#fff; font-size:15px; cursor:pointer; }
+  #err { margin-top:12px; color:#ff7b7b; font-size:13px; min-height:16px; }
+</style>
+</head>
+<body>
+  <form class="card" id="loginForm">
+    <h1>Octopussy</h1>
+    <p>Sign in with your API key. The first admin key is in <code>&lt;data_dir&gt;/auth/admin_key.txt</code>
+       or in OCTOPUSSY_ADMIN_KEY.</p>
+    <input id="apiKey" type="password" autocomplete="current-password" placeholder="API key" required>
+    <button type="submit">Sign in</button>
+    <div id="err"></div>
+  </form>
+<script>
+document.getElementById('loginForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const res = await fetch('/api/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                          body: JSON.stringify({api_key: document.getElementById('apiKey').value})});
+  if (res.ok) { window.location.href = '/'; return; }
+  let msg = 'Login failed';
+  try { msg = (await res.json()).error || msg; } catch (e) {}
+  document.getElementById('err').textContent = msg;
+});
+</script>
 </body>
 </html>
 """
@@ -567,7 +700,207 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
         """Avoid slow socket.getfqdn() reverse DNS lookups on corporate / VPN networks."""
         return self.client_address[0]
 
+    # ------------------------------------------------------------------
+    # Authentication and roles
+    # ------------------------------------------------------------------
+    def current_user(self):
+        """The signed-in user: API key (Authorization: Bearer / X-API-Key) or login cookie."""
+        if not login_required():
+            return LOCAL_ADMIN
+        cached = getattr(self, "_auth_user", None)
+        if cached is not None:
+            return cached
+        headers = getattr(self, "headers", None) or {}
+        auth = get_auth()
+        user = None
+        bearer = headers.get("Authorization", "") or ""
+        key = bearer[7:].strip() if bearer.lower().startswith("bearer ") else (headers.get("X-API-Key") or "").strip()
+        if key:
+            user = auth.authenticate(key)
+        if user is None:
+            raw_cookie = headers.get("Cookie")
+            if raw_cookie:
+                jar = SimpleCookie()
+                try:
+                    jar.load(raw_cookie)
+                except Exception:
+                    jar = SimpleCookie()
+                if SESSION_COOKIE in jar:
+                    user = auth.verify_token(jar[SESSION_COOKIE].value, _cookie_secret())
+        self._auth_user = user
+        return user
+
+    def is_admin(self, user) -> bool:
+        if user is None:
+            return False
+        return user.role == "admin" or not get_config().security.enforce_rbac
+
+    def _session_owner_ok(self, user, sess) -> bool:
+        """Users see only their own sessions; admins see all."""
+        return self.is_admin(user) or sess is None or sess.user_id == user.username
+
+    def _effective_user_id(self, user, requested):
+        """With login, a user always acts as himself; admins and the local console may pick any id."""
+        if login_required() and not self.is_admin(user):
+            return user.username
+        if requested:
+            return requested
+        return user.username if login_required() else "default_user"
+
+    def _deny(self, status: int, message: str) -> None:
+        _json_reply(self, status, {"error": message})
+
+    def _read_json_body(self) -> Dict[str, Any]:
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        raw = self.rfile.read(length).decode("utf-8") if length > 0 else ""
+        return json.loads(raw) if raw else {}
+
+    def _handle_login(self) -> None:
+        try:
+            data = self._read_json_body()
+        except ValueError:
+            self._deny(400, "Invalid JSON")
+            return
+        if not login_required():
+            _json_reply(self, 200, {"status": "ok", "user": "local", "role": "admin", "login_required": False})
+            return
+        user = get_auth().authenticate(str(data.get("api_key", "")).strip())
+        if user is None:
+            logger.warning("Failed login from %s", self.client_address[0] if self.client_address else "?")
+            self._deny(401, "Invalid or inactive API key")
+            return
+        hours = float(get_config().security.session_hours or 12.0)
+        token = get_auth().issue_token(user, _cookie_secret(), hours * 3600.0)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Set-Cookie", f"{SESSION_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; "
+                                       f"Max-Age={int(hours * 3600)}")
+        self.end_headers()
+        self.wfile.write(json.dumps({"status": "ok", "user": user.username, "role": user.role}).encode("utf-8"))
+
+    def _handle_logout(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Set-Cookie", f"{SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+        self.end_headers()
+        self.wfile.write(json.dumps({"status": "ok"}).encode("utf-8"))
+
+    def _send_login_page(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate, max-age=0")
+        self.end_headers()
+        self.wfile.write(LOGIN_HTML.encode("utf-8"))
+
     def do_GET(self):
+        self._auth_user = None
+        clean_path = self.path.split("?")[0]
+        if clean_path.startswith("/static/") or clean_path == "/health":
+            return self._route_get()
+        if clean_path == "/login":
+            return self._send_login_page()
+        user = self.current_user()
+        if user is None:
+            if clean_path in ("/", "/index.html"):
+                return self._send_login_page()
+            return self._deny(401, "Login required")
+        if clean_path in ADMIN_GET_PATHS and not self.is_admin(user):
+            return self._deny(403, "Admin role required")
+        if clean_path == "/api/me":
+            return _json_reply(self, 200, {"user": user.username, "role": user.role,
+                                           "login_required": login_required(),
+                                           "admin": self.is_admin(user)})
+        if clean_path == "/api/budget":
+            return self._handle_budget_get(user)
+        if clean_path == "/api/auth/users":
+            return _json_reply(self, 200, {"users": get_auth().list_users()})
+        return self._route_get()
+
+    def do_POST(self):
+        self._auth_user = None
+        clean_path = self.path.split("?")[0]
+        if clean_path == "/api/login":
+            return self._handle_login()
+        if clean_path == "/api/logout":
+            return self._handle_logout()
+        user = self.current_user()
+        if user is None:
+            return self._deny(401, "Login required")
+        if clean_path in ADMIN_POST_PATHS and not self.is_admin(user):
+            return self._deny(403, "Admin role required")
+        if clean_path == "/api/auth/users":
+            return self._handle_users_admin()
+        if clean_path == "/api/mcp/servers/delete":
+            return self._handle_mcp_delete()
+        return self._route_post()
+
+    def _handle_budget_get(self, user) -> None:
+        from octopussy.llm.budgeted import get_budget_manager
+        cfg = get_config()
+        mgr = get_budget_manager(cfg)
+        me = user.username
+        payload = {
+            "user": me,
+            "period": cfg.security.budget_period,
+            "per_user_budget": cfg.security.per_user_token_budget,
+            "global_budget": cfg.security.global_token_budget,
+            "used": mgr.get_user_usage(me),
+            "remaining": mgr.remaining(me),
+        }
+        if self.is_admin(user):
+            payload["stats"] = mgr.get_stats()
+        _json_reply(self, 200, payload)
+
+    def _handle_users_admin(self) -> None:
+        """POST /api/auth/users {action: create|deactivate|activate|rotate, username, role}."""
+        try:
+            data = self._read_json_body()
+        except ValueError:
+            return self._deny(400, "Invalid JSON")
+        auth = get_auth()
+        action = str(data.get("action", "create")).lower()
+        username = str(data.get("username", "")).strip()
+        if not username:
+            return self._deny(400, "username is required")
+        try:
+            if action == "create":
+                role = str(data.get("role", "user"))
+                if role not in ("user", "admin"):
+                    return self._deny(400, "role must be 'user' or 'admin'")
+                new_user = auth.register(username, role=role)
+                # The key is shown exactly once; only its digest is stored.
+                return _json_reply(self, 200, {"status": "ok", "username": new_user.username,
+                                               "role": new_user.role, "api_key": new_user.api_key})
+            if action == "rotate":
+                return _json_reply(self, 200, {"status": "ok", "username": username,
+                                               "api_key": auth.rotate_key(username)})
+            if action in ("deactivate", "activate"):
+                if action == "deactivate" and username == "admin":
+                    return self._deny(400, "The admin account cannot be deactivated")
+                ok = auth.deactivate(username) if action == "deactivate" else auth.activate(username)
+                if not ok:
+                    return self._deny(404, f"Unknown user '{username}'")
+                return _json_reply(self, 200, {"status": "ok", "username": username, "action": action})
+        except (KeyError, ValueError) as e:
+            return self._deny(400, str(e))
+        return self._deny(400, f"Unknown action '{action}'")
+
+    def _handle_mcp_delete(self) -> None:
+        try:
+            data = self._read_json_body()
+        except ValueError:
+            return self._deny(400, "Invalid JSON")
+        name = str(data.get("name", "")).strip()
+        cfg = get_config()
+        removed_file = persisted_state.remove_mcp_server(cfg, name)
+        before = len(cfg.mcp.servers)
+        cfg.mcp.servers[:] = [s_ for s_ in cfg.mcp.servers if s_.name != name]
+        if not removed_file and before == len(cfg.mcp.servers):
+            return self._deny(404, f"Unknown MCP server '{name}'")
+        reset_runtime()          # reconnect the remaining servers on the next request
+        _json_reply(self, 200, {"status": "ok", "deleted": name})
+
+    def _route_get(self):
         clean_path = self.path.split("?")[0]
         if clean_path.startswith("/static/"):
             asset_name = clean_path[len("/static/"):].lstrip("/")
@@ -627,6 +960,9 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
             self.wfile.write(json.dumps(report).encode("utf-8"))
         elif self.path.startswith("/api/users"):
             users = session_mgr.list_users()
+            me = self.current_user()
+            if not self.is_admin(me):
+                users = [me.username]
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -683,9 +1019,13 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
             from urllib.parse import urlparse, parse_qs
             query = parse_qs(urlparse(self.path).query)
             session_id = query.get("session_id", ["default"])[0]
+            me = self.current_user()
             sess = session_mgr.get_session(session_id)
+            if sess and not self._session_owner_ok(me, sess):
+                self._deny(403, "This session belongs to another user")
+                return
             if not sess:
-                sess = session_mgr.get_or_create(session_id)
+                sess = session_mgr.get_or_create(session_id, user_id=self._effective_user_id(me, None))
             data = sess.to_dict()
             data["turns"] = sess.working_memory.get_context()
             self.send_response(200)
@@ -696,6 +1036,9 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
             from urllib.parse import urlparse, parse_qs
             query = parse_qs(urlparse(self.path).query)
             user_id = query.get("user_id", [None])[0]
+            me = self.current_user()
+            if not self.is_admin(me):
+                user_id = me.username
             sessions = session_mgr.list_sessions(user_id=user_id)
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -705,7 +1048,7 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
 
-    def do_POST(self):
+    def _route_post(self):
         if self.path == "/api/scheduler/pattern/recurring":
             length = int(self.headers.get("Content-Length", 0))
             raw_body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
@@ -813,6 +1156,10 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
                     _json_reply(self, 502, {"error": f"MCP server '{srv_name}' could not be connected: {e}"})
                     return
                 cfg.mcp.servers.append(new_srv)
+                persisted_state.save_mcp_server(cfg, {
+                    "name": new_srv.name, "transport": new_srv.transport, "command": new_srv.command,
+                    "url": new_srv.url, "protocol_version": new_srv.protocol_version, "env": new_srv.env,
+                    "timeout": new_srv.timeout, "auth_token_env": new_srv.auth_token_env})
             _json_reply(self, 200, {
                 "status": "success",
                 "message": f"MCP server '{srv_name}' connected, {len(info['tools'])} tools imported.",
@@ -915,6 +1262,7 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
             DISABLED_TOOLS.clear()
             for d in disabled:
                 DISABLED_TOOLS.add(str(d).strip())
+            persisted_state.save_disabled_tools(get_config(), DISABLED_TOOLS)
             logger.info(f"Updated DISABLED_TOOLS policy: {DISABLED_TOOLS}")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -944,7 +1292,7 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
             body = self.rfile.read(length).decode("utf-8")
             try:
                 data = json.loads(body) if body else {}
-                user_id = data.get("user_id", "default_user").strip()
+                user_id = self._effective_user_id(self.current_user(), data.get("user_id", "default_user").strip())
                 session_mgr.create_session(user_id=user_id, title=f"Workspace ({user_id})")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -961,7 +1309,7 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
             body = self.rfile.read(length).decode("utf-8")
             try:
                 data = json.loads(body) if body else {}
-                user_id = data.get("user_id", "default_user")
+                user_id = self._effective_user_id(self.current_user(), data.get("user_id", "default_user"))
                 title = data.get("title", "New Session")
                 llm_config = data.get("llm_config")
                 sess = session_mgr.create_session(user_id=user_id, title=title, llm_config=llm_config)
@@ -983,9 +1331,17 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
                 scope = data.get("scope", "session")
                 session_id = data.get("session_id", "default")
                 llm_cfg = data.get("llm", {})
+                me = self.current_user()
+                if scope == "global" and not self.is_admin(me):
+                    self._deny(403, "Admin role required to change the global LLM")
+                    return
+                existing = session_mgr.get_session(session_id)
+                if existing and not self._session_owner_ok(me, existing):
+                    self._deny(403, "This session belongs to another user")
+                    return
 
                 # Update session
-                sess = session_mgr.get_or_create(session_id)
+                sess = existing or session_mgr.get_or_create(session_id, user_id=self._effective_user_id(me, None))
                 sess.llm_config = llm_cfg
 
                 # Update global config if scope is global
@@ -1027,7 +1383,12 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
                 data = json.loads(body) if body else {}
                 session_id = data.get("session_id", "default")
                 llm_config = data.get("llm_config")
-                sess = session_mgr.get_or_create(session_id)
+                me = self.current_user()
+                existing = session_mgr.get_session(session_id)
+                if existing and not self._session_owner_ok(me, existing):
+                    self._deny(403, "This session belongs to another user")
+                    return
+                sess = existing or session_mgr.get_or_create(session_id, user_id=self._effective_user_id(me, None))
                 sess.llm_config = llm_config
                 session_mgr.persist(sess)
                 self.send_response(200)
@@ -1046,6 +1407,10 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
             try:
                 data = json.loads(body) if body else {}
                 session_id = data.get("session_id")
+                existing = session_mgr.get_session(session_id)
+                if existing and not self._session_owner_ok(self.current_user(), existing):
+                    self._deny(403, "This session belongs to another user")
+                    return
                 success = session_mgr.delete_session(session_id)
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -1085,8 +1450,11 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
             _json_reply(self, 400, {"error": f"Invalid JSON: {e}", "output": ""})
             return
         task = str(data.get("task", "")).strip()
-        session_id = data.get("session_id", "default")
-        user_id = data.get("user_id", "default_user")
+        me = self.current_user()
+        user_id = self._effective_user_id(me, data.get("user_id", "default_user"))
+        # Without an explicit session every logged-in user gets an own default session.
+        session_id = data.get("session_id") or ("default" if self.is_admin(me) or not login_required()
+                                                else f"default-{user_id}")
         stream_mode = bool(data.get("stream", False) or "text/event-stream" in self.headers.get("Accept", ""))
         if not task:
             _json_reply(self, 400, {"error": "Empty task", "output": ""})
@@ -1099,7 +1467,11 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
 
         start = time.perf_counter()
         cfg = get_config()
-        sess = session_mgr.get_or_create(session_id=session_id, user_id=user_id)
+        existing = session_mgr.get_session(session_id)
+        if existing and not self._session_owner_ok(me, existing):
+            _json_reply(self, 403, {"error": "This session belongs to another user", "output": ""})
+            return
+        sess = existing or session_mgr.get_or_create(session_id=session_id, user_id=user_id)
         sess.last_active = time.time()
         context = [Message(role=t["role"], content=t["content"])
                    for t in sess.working_memory.get_context() if t.get("role") in ("user", "assistant")]
@@ -1114,23 +1486,43 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
             except JevUnavailableError as e:
                 jev_note = f"Jev hint unavailable: {e}"
 
+        from octopussy.llm.budgeted import with_budget, get_budget_manager
+        # Token budget of the signed-in user (or of the workspace user without login).
+        budget_user = me.username if login_required() else sess.user_id
         try:
-            llm = sess.get_llm_provider()
+            llm = with_budget(sess.get_llm_provider(), budget_user, cfg)
             model_name = llm.get_model_name()
         except LLMNotConfiguredError as e:
             self._execute_error(stream_mode, 503, str(e), sess, start, "none")
             return
+        if cfg.security.per_user_token_budget or cfg.security.global_token_budget:
+            try:
+                get_budget_manager(cfg).ensure_available(budget_user, 1)
+            except TokenBudgetExceededError as e:
+                self._execute_error(stream_mode, 429, str(e), sess, start, model_name)
+                return
 
         rt = get_runtime()
-        harness = None
-        from octopussy.runtime import build_harness
-        harness = build_harness(cfg, approver=None)
-        harness.policy.deny |= set(DISABLED_TOOLS)
-        agent = ReACTAgent("Octopussy", llm, rt.registry, harness=harness, skills=rt.skills,
-                           instructions=(f"You assist user '{sess.user_id}' in session '{sess.title}'. "
-                                         "Use tools when they help; never invent tool results."),
-                           max_iterations=int(data.get("max_iterations", 8)))
-        reasoning = f"ReACT agent with {model_name}. {jev_note}."
+        from octopussy.runtime import build_harness, create_agent
+        # RBAC: role "user" is capped at security.user_max_risk; tools disabled in the UI are denied.
+        role = "admin" if self.is_admin(me) else "user"
+        harness = build_harness(cfg, approver=None, role=role, extra_deny=DISABLED_TOOLS)
+        engine = str(data.get("engine") or cfg.workflows.default_engine)
+        try:
+            iterations = max(1, min(int(data.get("max_iterations") or cfg.workflows.max_iterations), 50))
+        except (TypeError, ValueError):
+            iterations = cfg.workflows.max_iterations
+        try:
+            agent = create_agent(cfg, llm, rt, "Octopussy",
+                                 instructions=(f"You assist user '{sess.user_id}' in session '{sess.title}'. "
+                                               "Use tools when they help; never invent tool results."),
+                                 engine=engine, max_iterations=iterations)
+        except ValueError as e:
+            self._execute_error(stream_mode, 400, str(e), sess, start, model_name)
+            return
+        agent.harness = harness
+        engine_label = "Plan-and-Execute" if engine == "plan_execute" else "ReACT"
+        reasoning = f"{engine_label} agent with {model_name} (role {role}). {jev_note}."
         meta = {
             "action": "react_agent",
             "reflex_action": reflex_action,
@@ -1164,6 +1556,14 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
         sess.working_memory.add_turn("user", task, attachments=[a.to_dict() for a in attachment_objs])
         try:
             output_text = agent.run(task, context=context, attachments=attachment_objs)
+        except TokenBudgetExceededError as e:
+            session_mgr.persist(sess)
+            if stream_mode:
+                self._send_sse("error", {"error": str(e), "steps": steps})
+                self.close_connection = True
+            else:
+                _json_reply(self, 429, {**meta, "error": str(e), "output": "", "steps": steps})
+            return
         except Exception as e:
             logger.warning("Agent run failed: %s", e)
             session_mgr.persist(sess)
@@ -1204,7 +1604,17 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
                                    "llm_provider": provider,
                                    "latency_ms": round((time.perf_counter() - start) * 1000.0, 2)})
 
-def run_server(host: str = "0.0.0.0", port: int = 8080):
+def run_server(host: str = "127.0.0.1", port: int = 8080):
+    """
+    Serve the console. Default 127.0.0.1 (this computer only); use 0.0.0.0 only behind
+    login (security.require_login) and preferably a TLS reverse proxy.
+    """
+    if host not in ("127.0.0.1", "localhost", "::1") and not login_required():
+        logger.warning("Web console on %s without login: everybody who reaches the port acts as admin.", host)
+    if login_required():
+        auth = get_auth()
+        if auth.generated_admin_key_file:
+            print(f"Admin API key written to {auth.generated_admin_key_file}")
     server = ThreadingHTTPServer((host, port), OctopussyHandler)
     server.daemon_threads = True
     logger.info(f"Octopussy Multi-Threaded Web Console running at http://{host}:{port}")

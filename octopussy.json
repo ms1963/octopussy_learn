@@ -54,10 +54,36 @@
     "protocol_version": "2026-07-28"
   },
   "memory": {
-    "wiki_dir": "data/wiki",
     "auto_synthesis": true
   },
+  "channels": {
+    "webhook": {
+      "enabled": false,
+      "bind_host": "127.0.0.1",
+      "port": 8088,
+      "path": "/webhook",
+      "secret": "${OCTO_WEBHOOK_SECRET}"
+    },
+    "telegram": {
+      "enabled": false,
+      "bot_token": "${TELEGRAM_BOT_TOKEN}",
+      "allowed_chat_ids": []
+    },
+    "email": {
+      "enabled": false,
+      "allowed_senders": []
+    }
+  },
+  "scheduler": {
+    "enabled": true,
+    "tick_interval": 1.0
+  },
   "security": {
+    "require_login": true,
+    "session_hours": 12,
+    "budget_period": "monthly",
+    "user_max_risk": "moderate",
+    "allowed_domains": [],
     "enforce_rbac": true,
     "global_token_budget": 500000,
     "per_user_token_budget": 25000,

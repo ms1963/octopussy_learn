@@ -32,14 +32,22 @@ Octopussy runs autonomous agents that can call tools, MCP servers, and external 
 
 - Keep API keys and tokens (`OPENROUTER_API_KEY`, `TELEGRAM_BOT_TOKEN`, `SMTP_PASSWORD`, ...) in
   environment variables or a secrets manager — never commit them to `config.yaml` or JSON config files.
-- The web dashboard (port `8080`) has **no authentication** and binds to `0.0.0.0` by default. Start it with
-  `ui --host 127.0.0.1`, or put a reverse proxy with authentication and TLS in front of it. Do not expose it,
-  or an MCP server started with `--host 0.0.0.0`, to untrusted networks.
-- Tool permissions changed in the dashboard apply to the whole server and are lost on restart. Use
-  `harness.deny_tools` in `octopussy.json` for permanent rules.
-- The RBAC and token budget modules in `octopussy/security/` are not applied to web UI or CLI agent runs, and the
-  `security` blocks in `octopussy.json` / `config.yaml` are not read by the agent runtime. Set spending limits at
-  your LLM provider.
+- The web dashboard (port `8080`) requires an API key login (`security.require_login`, default on) and binds to
+  `127.0.0.1` by default. Keys are stored only as SHA-256 digests in `<data_dir>/auth/users.json` (mode 0600);
+  the login cookie is HMAC-signed, HttpOnly and `SameSite=Strict`. The dashboard speaks plain HTTP: put a TLS
+  reverse proxy in front of it before you use `--host 0.0.0.0`. Keep `<data_dir>/auth/` private.
+- With `security.enforce_rbac` users of role `user` cannot reach admin endpoints (users, MCP servers, tool
+  permissions, global LLM settings, scheduler, channels) and may only run tools up to `security.user_max_risk`.
+  The same limit applies to the scheduler, the channel listeners and the inbound webhook.
+- Token budgets (`security.per_user_token_budget`, `global_token_budget`, `budget_period`) are enforced for every
+  LLM call of web UI, CLI, scheduler, listeners and webhook. Still set a spending limit at your LLM provider.
+- The inbound webhook only starts with a secret and rejects requests without a valid HMAC signature. Telegram
+  and e-mail listeners answer only senders in `allowed_chat_ids` / `allowed_senders` (empty = nobody).
+- Tool permissions changed in the dashboard are persisted in `<data_dir>/state/tool_permissions.json`.
+  `harness.deny_tools` in the configuration applies in addition.
+- `security.allowed_domains` restricts the hosts `http_request`, `web_fetch` and `web_search` may contact.
+- Plugins in `plugins/` are Python code executed with the rights of the Octopussy process. Set
+  `plugins_enabled: false` if you do not use them.
 - Only install skills, extensions and MCP servers from sources you trust.
 
 ## Guardrails in the agent harness (2.0)

@@ -2,6 +2,7 @@ import unittest
 import os
 import sys
 import tempfile
+import shutil
 import json
 import io
 from unittest.mock import MagicMock, patch
@@ -106,13 +107,16 @@ class TestCoverageBoost(unittest.TestCase):
         res_fetch = web_fetch("https://invalid-non-existent-site-xyz-123.com")
         self.assertIn("Error", res_fetch)
 
-        # 3. create_agent
-        res_agent = create_agent(
-            name="DataAnalyst",
-            role="Data Specialist",
-            description="Analyzes tabular datasets and produces charts",
-            skills=["calculator", "csv_query"]
-        )
+        # 3. create_agent (into a temporary data folder, not the repository's data/agents)
+        agents_tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, agents_tmp, True)
+        with mock.patch.dict(os.environ, {"OCTOPUSSY_DATA_DIR": agents_tmp}):
+            res_agent = create_agent(
+                name="DataAnalyst",
+                role="Data Specialist",
+                description="Analyzes tabular datasets and produces charts",
+                skills=["calculator", "csv_query"]
+            )
         self.assertIn("DataAnalyst", res_agent)
 
         # 4. csv_query
@@ -134,10 +138,10 @@ class TestCoverageBoost(unittest.TestCase):
         self.assertIsInstance(git_res, str)
 
         # 6. env_var
-        os.environ["OCTO_TEST_VAR"] = "test_value_123"
-        os.environ["OCTO_SECRET_KEY"] = "super_secret_secret"
-        self.assertIn("test_value_123", env_var("OCTO_TEST_VAR"))
-        self.assertIn("REDACTED", env_var("OCTO_SECRET_KEY"))
+        with mock.patch.dict(os.environ, {"OCTO_TEST_VAR": "test_value_123",
+                                          "OCTO_SECRET_KEY": "super_secret_secret"}):
+            self.assertIn("test_value_123", env_var("OCTO_TEST_VAR"))
+            self.assertIn("REDACTED", env_var("OCTO_SECRET_KEY"))
 
         # 7. llm_generate tool without and with provider
         set_active_llm_provider(None)

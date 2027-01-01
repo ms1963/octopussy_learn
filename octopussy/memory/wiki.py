@@ -7,8 +7,11 @@ class KarpathyLLMWiki:
     A structured, interlinked markdown knowledge base where agents continuously
     synthesize learnings, create cross-linked wiki pages, and query concepts.
     """
-    def __init__(self, root_dir: str):
+    def __init__(self, root_dir: str, auto_synthesis: bool = False):
+        # auto_synthesis: rebuild INDEX.md from the pages on disk after every write
+        # (memory.auto_synthesis); otherwise the new page is only appended to the index.
         self.root_dir = root_dir
+        self.auto_synthesis = auto_synthesis
         os.makedirs(self.root_dir, exist_ok=True)
         self.index_file = os.path.join(self.root_dir, "INDEX.md")
         self._ensure_index()
@@ -37,7 +40,10 @@ class KarpathyLLMWiki:
         tags_line = f"\n**Tags:** {', '.join(tags)}\n" if tags else ""
         with open(path, "w", encoding="utf-8") as f:
             f.write(f"# {title}\n{tags_line}\n{content}\n")
-        self._link_in_index(title)
+        if self.auto_synthesis:
+            self.reindex()
+        else:
+            self._link_in_index(title)
 
     def _link_in_index(self, title: str):
         with open(self.index_file, "a+", encoding="utf-8") as f:

@@ -48,6 +48,34 @@ def _parse_scalar(val: str) -> Any:
 def _count_indent(line: str) -> int:
     return len(line) - len(line.lstrip(" "))
 
+def _split_key(text: str):
+    """Split "key: value" at the first mapping colon outside quotes (colon + space or end)."""
+    quote = None
+    for i, ch in enumerate(text):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == ":" and (i + 1 == len(text) or text[i + 1] in " \t"):
+            return text[:i], text[i + 1:]
+    return None
+
+
+def _strip_comment(line: str) -> str:
+    """Remove a trailing # comment that is outside quotes."""
+    quote = None
+    for i, ch in enumerate(line):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == "#" and (i == 0 or line[i - 1] in " \t"):
+            return line[:i]
+    return line
+
+
 def safe_load(stream: Union[str, Any]) -> Any:
     """Parse YAML text into Python native dict/list/primitive."""
     if hasattr(stream, "read"):
@@ -73,12 +101,9 @@ def safe_load(stream: Union[str, Any]) -> Any:
         if not stripped or stripped.startswith("#"):
             continue
         # Remove inline comments if not inside quotes
-        if "#" in line:
-            parts = line.split("#")
-            # simple comment check
-            line = parts[0]
-            if not line.strip():
-                continue
+        line = _strip_comment(line)
+        if not line.strip():
+            continue
         clean_lines.append(line.rstrip())
 
     if not clean_lines:
@@ -122,8 +147,8 @@ def safe_load(stream: Union[str, Any]) -> Any:
                 if sublines:
                     if item_str:
                         # item_str might be a key like "key:" or a scalar
-                        if ":" in item_str:
-                            k, v = item_str.split(":", 1)
+                        if _split_key(item_str):
+                            k, v = _split_key(item_str)
                             block = parse_block(sublines, item_indent)
                             if isinstance(block, dict):
                                 val_dict = {k.strip(): _parse_scalar(v) if v.strip() else block}
@@ -137,8 +162,8 @@ def safe_load(stream: Union[str, Any]) -> Any:
                     else:
                         result_list.append(parse_block(sublines, item_indent))
                 else:
-                    if ":" in item_str and not (item_str.startswith("{") and item_str.endswith("}")):
-                        k, v = item_str.split(":", 1)
+                    if _split_key(item_str) and not (item_str.startswith("{") and item_str.endswith("}")):
+                        k, v = _split_key(item_str)
                         result_list.append({k.strip(): _parse_scalar(v.strip())})
                     else:
                         result_list.append(_parse_scalar(item_str))
@@ -153,11 +178,11 @@ def safe_load(stream: Union[str, Any]) -> Any:
                 curr_indent = _count_indent(line)
                 stripped = line.lstrip(" ")
 
-                if ":" not in stripped:
+                if not _split_key(stripped):
                     i += 1
                     continue
 
-                key, val_part = stripped.split(":", 1)
+                key, val_part = _split_key(stripped)
                 key = key.strip().strip('"').strip("'")
                 val_part = val_part.strip()
 

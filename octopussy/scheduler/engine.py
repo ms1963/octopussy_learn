@@ -6,8 +6,14 @@ Supports:
 - Periodic scheduling driven by a real background thread
 - Execution logging, error tracking, and run statistics
 - Dynamic task registration, deletion, and manual triggering via API
+- Persistence: with a persistence_path (scheduler.persistence_path, default
+  <data_dir>/scheduler/tasks.json) tasks survive restarts. Tasks whose handler is a
+  Python closure (schedule_once/interval/on_event with a function, patterns with a
+  custom_action) cannot be written to disk and stay in memory only.
 """
 
+import json
+import os
 import time
 import threading
 import logging
@@ -58,22 +64,83 @@ class TaskScheduler:
     """
     _instance = None
 
-    def __init__(self):
+    def __init__(self, persistence_path: Optional[str] = None, tick_interval: float = 0.5):
         self.tasks: Dict[str, ScheduledTask] = {}
         self._action_handlers: Dict[str, Callable[[Dict[str, Any]], Any]] = {}
         self._running = False
         self._thread: Optional[threading.Thread] = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.execution_history: List[Dict[str, Any]] = []
+        self.persistence_path = persistence_path
+        self.tick_interval = max(0.05, float(tick_interval))
+        self._transient: set = set()   # task ids with closure handlers (not persisted)
 
         # Register default standard action handlers
         self._register_default_handlers()
+        if self.persistence_path:
+            self.load()
 
     @classmethod
     def get_instance(cls) -> 'TaskScheduler':
+        """Shared scheduler configured from the `scheduler` section (persistent)."""
         if cls._instance is None:
-            cls._instance = TaskScheduler()
+            from octopussy.config import get_config
+            cfg = get_config()
+            cls._instance = TaskScheduler(persistence_path=cfg.scheduler_path(),
+                                          tick_interval=cfg.scheduler.tick_interval)
         return cls._instance
+
+    # -- persistence ----------------------------------------------------------------
+    def mark_transient(self, task_id: str) -> None:
+        """The task's handler is a closure: keep it in memory only."""
+        with self._lock:
+            self._transient.add(task_id)
+        self.save()
+
+    def save(self) -> None:
+        if not self.persistence_path:
+            return
+        with self._lock:
+            records = []
+            for t in self.tasks.values():
+                if t.id in self._transient or t.action_type.startswith("fn_"):
+                    continue
+                rec = t.to_dict()
+                rec["action_payload"] = {k: v for k, v in t.action_payload.items() if k != "event_arg"}
+                records.append(rec)
+            os.makedirs(os.path.dirname(os.path.abspath(self.persistence_path)), exist_ok=True)
+            tmp = f"{self.persistence_path}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"version": 1, "tasks": records}, f, indent=2, default=str)
+            os.replace(tmp, self.persistence_path)
+
+    def load(self) -> int:
+        """Load persisted tasks and restore the handlers of the pattern tasks. Returns the count."""
+        if not self.persistence_path or not os.path.exists(self.persistence_path):
+            return 0
+        try:
+            with open(self.persistence_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as e:
+            logger.error("Scheduler file %s unreadable: %s", self.persistence_path, e)
+            return 0
+        fields = set(ScheduledTask.__dataclass_fields__)
+        loaded = 0
+        with self._lock:
+            for rec in data.get("tasks", []):
+                try:
+                    task = ScheduledTask(**{k: v for k, v in rec.items() if k in fields})
+                except TypeError as e:
+                    logger.warning("Scheduled task skipped: %s", e)
+                    continue
+                if task.last_status == "running":
+                    task.last_status = "interrupted"
+                self.tasks[task.id] = task
+                loaded += 1
+        from octopussy.scheduler.patterns import restore_pattern_handlers
+        restore_pattern_handlers(self)
+        logger.info("Scheduler: %d tasks loaded from %s", loaded, self.persistence_path)
+        return loaded
 
     def _register_default_handlers(self):
         def _diag_handler(payload):
@@ -83,12 +150,14 @@ class TaskScheduler:
         def _agent_handler(payload):
             task_instruction = payload.get("task", "Perform background health audit")
             from octopussy.runtime import run_agent_task
-            return run_agent_task(task_instruction,
+            return run_agent_task(task_instruction, user_id="scheduler", role="user",
                                   instructions="You are Octopussy, running as a background worker.")
 
         def _wiki_handler(payload):
             from octopussy.memory.wiki import KarpathyLLMWiki
-            wiki = KarpathyLLMWiki(payload.get("wiki_dir", "data/wiki"))
+            from octopussy.config import get_config
+            cfg = get_config()
+            wiki = KarpathyLLMWiki(cfg.resolve(payload["wiki_dir"]) if payload.get("wiki_dir") else cfg.wiki_path())
             titles = wiki.reindex()
             return f"Wiki index rebuilt: {len(titles)} pages"
 
@@ -127,25 +196,31 @@ class TaskScheduler:
                 enabled=True
             )
             self.tasks[task_id] = task
+            self._transient.discard(task_id)
             logger.info(f"Scheduled task '{task_id}' ('{name}') added.")
-            return task
+        self.save()
+        return task
 
     def remove_task(self, task_id: str) -> bool:
         with self._lock:
-            if task_id in self.tasks:
-                del self.tasks[task_id]
-                return True
-            return False
+            if task_id not in self.tasks:
+                return False
+            del self.tasks[task_id]
+            self._transient.discard(task_id)
+        self.save()
+        return True
 
     def toggle_task(self, task_id: str, enabled: Optional[bool] = None) -> bool:
         with self._lock:
-            if task_id in self.tasks:
-                if enabled is None:
-                    self.tasks[task_id].enabled = not self.tasks[task_id].enabled
-                else:
-                    self.tasks[task_id].enabled = enabled
-                return self.tasks[task_id].enabled
-            return False
+            if task_id not in self.tasks:
+                return False
+            if enabled is None:
+                self.tasks[task_id].enabled = not self.tasks[task_id].enabled
+            else:
+                self.tasks[task_id].enabled = enabled
+            state = self.tasks[task_id].enabled
+        self.save()
+        return state
 
     def list_tasks(self) -> List[Dict[str, Any]]:
         with self._lock:
@@ -193,7 +268,10 @@ class TaskScheduler:
             self.execution_history.append(record)
             if len(self.execution_history) > 50:
                 self.execution_history.pop(0)
-
+        try:
+            self.save()
+        except OSError as e:
+            logger.error("Scheduler state not saved: %s", e)
         return record
 
     def schedule_once(self, task_id: str, fn: Callable, delay_seconds: float = 0.0):
@@ -205,7 +283,7 @@ class TaskScheduler:
             action_type=action_type,
             trigger_type="once",
             delay_seconds=delay_seconds
-        )
+        )  # fn_* tasks are never persisted (closure handler)
 
     def schedule_interval(self, task_id: str, fn: Callable, interval_seconds: float = 60.0):
         action_type = f"fn_{task_id}"
@@ -266,7 +344,7 @@ class TaskScheduler:
                     self.tick()
                 except Exception as e:
                     logger.error(f"Scheduler tick error: {e}")
-                time.sleep(0.5)
+                time.sleep(self.tick_interval)
         self._thread = threading.Thread(target=_loop, daemon=True)
         self._thread.start()
         logger.info("TaskScheduler daemon thread started.")

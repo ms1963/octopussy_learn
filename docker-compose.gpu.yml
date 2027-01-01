@@ -1,24 +1,11 @@
-version: '3.8'
-
+# GPU for the Ollama service (Octopussy itself needs no GPU). Use together with docker-compose.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml --profile ollama up -d
+# Needs the NVIDIA Container Toolkit on the host.
 services:
-  octopussy:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: octopussy-platform-gpu
-    restart: unless-stopped
-    ports:
-      - "8080:8080"
-      - "8000:8000"
+  ollama:
     environment:
-      - OCTOPUSSY_ENV=production
-      - OCTOPUSSY_DATA_DIR=/app/data
-      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
-      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
-    volumes:
-      - octopussy-data:/app/data
     deploy:
       resources:
         reservations:
@@ -26,15 +13,3 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu]
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 5s
-
-volumes:
-  octopussy-data:
-    driver: local

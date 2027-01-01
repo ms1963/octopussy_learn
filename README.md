@@ -43,7 +43,7 @@ Octopussy contains no simulator, no mock provider and no canned answers outside 
 - Without a reachable LLM, `run`, `agent`, `team` and the web UI stop with a clear error (exit code 2, HTTP 503). There is no silent offline substitute.
 - The web UI runs every task through the guarded ReACT agent with the real tool registry, MCP servers, skills and harness.
 - MCP servers added in the web UI are started/contacted and their tools imported; if that fails, the server is not added (HTTP 502).
-- Channels send for real: Telegram Bot API, SMTP/IMAP e-mail, signed HTTP webhooks. An unconfigured channel refuses to send.
+- Channels send for real: Telegram Bot API, SMTP/IMAP e-mail, signed HTTP webhooks. An unconfigured channel refuses to send. Background listeners answer allowed Telegram chats and e-mail senders; a signed inbound webhook answers HTTP callers (`octopussy serve`).
 - `web_search` queries SearXNG (`OCTO_SEARXNG_URL`) or DuckDuckGo; speech uses local engines (espeak-ng/espeak/pico2wave, whisper/faster-whisper or `OCTO_STT_COMMAND`). Missing engines or network give an error, never invented output.
 - Test doubles (`tests/support/mock_llm.py`) exist only for the unit tests.
 
@@ -56,7 +56,7 @@ Octopussy contains no simulator, no mock provider and no canned answers outside 
 git clone https://github.com/ms1963/octopussy_learn.git
 cd octopussy_learn
 ```
-Run all commands from this folder: data, config and tool paths are relative to it.
+Runtime data goes to `data/` next to the configuration file (or `OCTOPUSSY_DATA_DIR`).
 
 ### Step 2: Create a virtual environment and install the optional packages
 ```bash
@@ -96,7 +96,7 @@ From this dashboard, you can:
 - Click the preset buttons.
 - Follow the agent's steps, tool calls and answers.
 
-> **Security:** the web UI has **no login** and listens on all network interfaces by default. Anyone who can reach the port can use your LLM key and your tools. On a shared network start it with `--host 127.0.0.1`.
+> **Login:** the web UI asks for an API key. On the first start the admin key is written to `data/auth/admin_key.txt` (or set `OCTOPUSSY_ADMIN_KEY` yourself). Add users with `python3 -m octopussy.cli users add alice`. Users of role `user` get their own sessions, a token budget and only tools up to `security.user_max_risk`. The console listens on `127.0.0.1`; use `--host 0.0.0.0` only behind a TLS reverse proxy.
 
 To use a different port (e.g. 9000):
 ```bash
@@ -193,6 +193,12 @@ Settings come from `octopussy.json` (or `-c <file>`), and environment variables 
 | **Telegram Bot** | `TELEGRAM_BOT_TOKEN` | *(empty)* | Telegram channel |
 | **E-mail** | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `IMAP_HOST` | *(empty)* | SMTP/IMAP channel |
 | **Webhook** | `OCTO_WEBHOOK_URL`, `OCTO_WEBHOOK_SECRET` | *(empty)* | Outbound POST, HMAC-SHA256 signed |
+| **Inbound webhook** | `OCTO_WEBHOOK_ENABLED`, `OCTO_WEBHOOK_HOST`, `OCTO_WEBHOOK_PORT` | off, `127.0.0.1`, `8088` | Signed HTTP requests answered by the agent |
+| **Listeners** | `OCTO_TELEGRAM_ENABLED`, `OCTO_TELEGRAM_ALLOWED`, `OCTO_EMAIL_ENABLED`, `OCTO_EMAIL_ALLOWED` | off, nobody | Answer incoming Telegram messages / e-mails |
+| **Login** | `OCTOPUSSY_ADMIN_KEY`, `OCTOPUSSY_REQUIRE_LOGIN`, `OCTO_SECRET_KEY` | generated, `true`, generated | Web UI access |
+| **Token budgets** | `OCTO_USER_TOKEN_BUDGET`, `OCTO_GLOBAL_TOKEN_BUDGET` | from the configuration | Per user / all users per period |
+| **Data folder** | `OCTOPUSSY_DATA_DIR` | `data` | Wiki, skills, agents, sessions, users, budgets, scheduler, UI state |
+| **Plugins** | `OCTOPUSSY_PLUGINS_DIR` | `plugins` | Python plugins loaded at start |
 | **Jev** | `OCTO_JEV_API_KEY` (or `OPENROUTER_API_KEY`), `OCTO_JEV_ENABLED` | enabled | Optional routing hint |
 | **Web search** | `OCTO_SEARXNG_URL` | DuckDuckGo | Your own SearXNG instance |
 | **Sessions** | `OCTO_SESSIONS_DIR` | `data/sessions` | Web UI sessions (without API keys) |

@@ -101,7 +101,8 @@ def _build_email(c: Dict[str, Any]) -> BaseChannelAdapter:
     if not c.get("host"):
         raise ChannelError("E-mail needs SMTP_HOST.")
     return EmailAdapter(smtp_host=c["host"], smtp_port=int(c.get("port") or 587), imap_host=c.get("imap_host"),
-                        username=c.get("user"), password=c.get("password"), from_addr=c.get("from"))
+                        username=c.get("user"), password=c.get("password"), from_addr=c.get("from"),
+                        imap_port=int(c.get("imap_port") or 993))
 
 
 def _build_webhook(c: Dict[str, Any]) -> BaseChannelAdapter:
@@ -119,7 +120,7 @@ _BUILTIN: Dict[str, Dict[str, Any]] = {
     "email": {
         "description": "SMTP (send) and IMAP (receive) e-mail",
         "env": {"host": "SMTP_HOST", "port": "SMTP_PORT", "user": "SMTP_USER", "password": "SMTP_PASSWORD",
-                "from": "SMTP_FROM", "imap_host": "IMAP_HOST"},
+                "from": "SMTP_FROM", "imap_host": "IMAP_HOST", "imap_port": "IMAP_PORT"},
         "required": ("host",),
         "factory": _build_email,
     },
@@ -130,6 +131,25 @@ _BUILTIN: Dict[str, Dict[str, Any]] = {
         "factory": _build_webhook,
     },
 }
+
+
+def _settings_from_config(name: str, cfg) -> Dict[str, Any]:
+    """Channel settings of the `channels` section of octopussy.json / config.yaml."""
+    ch = getattr(cfg, "channels", None)
+    if ch is None:
+        return {}
+    if name == "telegram":
+        values = {"token": ch.telegram.bot_token}
+    elif name == "email":
+        e = ch.email
+        values = {"host": e.smtp_host, "port": e.smtp_port if e.smtp_host else None, "user": e.username,
+                  "password": e.password, "from": e.from_addr, "imap_host": e.imap_host,
+                  "imap_port": e.imap_port if e.imap_host else None}
+    elif name == "webhook":
+        values = {"endpoint_url": ch.webhook.outbound_url, "secret": ch.webhook.secret}
+    else:
+        values = {}
+    return {k: v for k, v in values.items() if v not in (None, "")}
 
 
 def _masked(config: Dict[str, Any]) -> Dict[str, Any]:
@@ -144,11 +164,14 @@ class ChannelGateway:
     """
     _instance = None
 
-    def __init__(self):
+    def __init__(self, config=None):
         self.adapters: Dict[str, BaseChannelAdapter] = {}
         self.configs: Dict[str, AdapterConfig] = {}
         self._factories: Dict[str, Callable[[Dict[str, Any]], BaseChannelAdapter]] = {}
-        self._init_default_adapters()
+        if config is None:
+            from octopussy.config import get_config
+            config = get_config()
+        self._init_default_adapters(config)
 
     @classmethod
     def get_instance(cls) -> 'ChannelGateway':
@@ -156,9 +179,11 @@ class ChannelGateway:
             cls._instance = ChannelGateway()
         return cls._instance
 
-    def _init_default_adapters(self):
+    def _init_default_adapters(self, config=None):
         for name, spec in _BUILTIN.items():
-            settings = {k: os.environ[v] for k, v in spec["env"].items() if os.environ.get(v)}
+            # Configuration file first, environment variables win.
+            settings = _settings_from_config(name, config)
+            settings.update({k: os.environ[v] for k, v in spec["env"].items() if os.environ.get(v)})
             self._factories[name] = spec["factory"]
             self.configs[name] = AdapterConfig(name=name, adapter_type="channel", enabled=False,
                                                config=settings, status="not_configured",
@@ -246,6 +271,10 @@ class ChannelGateway:
             text = msg.get("text", "")
             logger.info(f"Gateway received message from {channel_name}:{sender}")
             reply = handler_func(text)
-            adapter.send(sender, reply)
+            if getattr(adapter, "channel_name", "") == "email" and msg.get("subject") is not None:
+                subject = msg.get("subject") or ""
+                adapter.send(sender, reply, subject=subject if subject.lower().startswith("re:") else f"Re: {subject}")
+            else:
+                adapter.send(sender, reply)
             return reply
         return None
