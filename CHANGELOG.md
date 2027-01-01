@@ -24,6 +24,7 @@ All shipped sample configurations work again; retired model ids are gone from co
 ### Changed
 - Current model ids everywhere: code defaults, `configure-llm` provider menus and web UI provider presets (OpenRouter `openai/gpt-5.4-mini`, OpenAI `gpt-6-luna`, Anthropic `claude-sonnet-5-6`, Groq `openai/gpt-oss-120b`, Gemini `gemini-3.8-flash`, Azure: your deployment name, Bedrock `openai.gpt-oss-120b-1:0`). OpenAI's `gpt-4o`/`gpt-4o-mini` are shut down on 2027-01-14.
 - A configuration without `llm.model` uses the default model of its provider instead of `gpt-4o-mini` for every provider.
+- Test of a forged login cookie no longer fails by chance (fixed suffix "abc" could match the real signature).
 - Sample configurations allow 100000 tokens per user (was 25000, used up after a few runs).
 - Renamed samples: `octopussy_openrouter_gpt4o_mini_{jev,nojev}.json` → `octopussy_openrouter_{jev,nojev}.json`, `6_openai_gpt4o_to_groq.json` → `6_openai_to_groq.json`.
 
