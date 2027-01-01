@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0] - 2027-01-01
+
 ### Fixed
 - Tool calls that a model writes as tags are executed instead of being returned as the answer: `<tool name="x">{...}</tool>`, `<tool-name="x">("k": "v")</tool>`, `<tool_call>{...}</tool_call>`, `<function=x>{...}</function>`, `<invoke name="x"><parameter ...>`, also with typographic quotes. Native Ollama `tool_calls` are read as well. Reported with Ollama and muse-glimmer.
 - Story and other writing requests: the agent no longer sees `llm_generate` (a nested, slow second LLM call) unless `allowed_tools` names it; the prompt tells the model to write text itself. A call to the hidden tool gets a hint to answer directly.
@@ -129,7 +131,8 @@ First public release of the Octopussy Agentic AI Platform on GitHub
 - Repository files: MIT `LICENSE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`,
   `.gitignore`, `.editorconfig`, issue and pull request templates.
 
-[Unreleased]: https://github.com/ms1963/octopussy_learn/compare/v2.2.1...HEAD
+[Unreleased]: https://github.com/ms1963/octopussy_learn/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/ms1963/octopussy_learn/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/ms1963/octopussy_learn/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/ms1963/octopussy_learn/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/ms1963/octopussy_learn/compare/v2.0.0...v2.1.0
