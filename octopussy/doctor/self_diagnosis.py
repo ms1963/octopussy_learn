@@ -24,9 +24,10 @@ class SelfDiagnosisEngine:
             results.append({"component": "python_runtime", "status": "DEGRADED", "details": "Python < 3.10 recommended upgrade"})
 
         # 2. Storage Directory Check & Self-Repair
-        data_dir = os.environ.get("OCTOPUSSY_DATA_DIR", os.path.join(os.getcwd(), "data"))
-        wiki_dir = os.path.join(data_dir, "wiki")
-        memory_dir = os.path.join(data_dir, "memory")
+        from octopussy.config import get_config
+        cfg = get_config()
+        wiki_dir = cfg.wiki_path()
+        memory_dir = cfg.sessions_path()
 
         for d_name, d_path in [("Wiki Store", wiki_dir), ("Memory Store", memory_dir)]:
             if not os.path.exists(d_path):

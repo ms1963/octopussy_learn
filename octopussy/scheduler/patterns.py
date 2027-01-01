@@ -12,6 +12,88 @@ import datetime
 from typing import Dict, Any, Optional, Callable
 from octopussy.scheduler.engine import TaskScheduler, ScheduledTask
 
+# Default handlers of the patterns. They depend only on the task payload, so the
+# scheduler can restore them after a restart (restore_pattern_handlers).
+_DEFAULT_TOPIC = "Agentic AI news on the web"
+_DEFAULT_FORMAT = "small markdown newsletter"
+
+
+def newsletter_handler(payload: Dict[str, Any]) -> Any:
+    from octopussy.runtime import run_agent_task
+    search_query = payload.get("topic", _DEFAULT_TOPIC)
+    return run_agent_task(
+        f"Research the latest developments on: {search_query}. Use the available tools "
+        f"(web_search, web_fetch, wiki_search, MCP tools) to collect current sources, then write "
+        f"a concise newsletter with key takeaways and source links. "
+        f"Format: {payload.get('format', _DEFAULT_FORMAT)}.",
+        instructions="You are a professional automated tech curator. Only report facts found with tools.",
+        user_id="scheduler", role="user")
+
+
+def email_handler(payload: Dict[str, Any]) -> Any:
+    from octopussy.llm.factory import create_llm_provider
+    from octopussy.llm.budgeted import with_budget
+    from octopussy.llm.base import Message
+    from octopussy.channels.gateway import ChannelGateway
+
+    user_prompt = payload.get("prompt") or (f"Compose an executive status update email to "
+                                            f"{payload.get('recipient')} regarding {payload.get('subject')}.")
+    llm = with_budget(create_llm_provider(), "scheduler")
+    resp = llm.generate([
+        Message(role="system", content="You are Octopussy Autonomous Mail Dispatcher."),
+        Message(role="user", content=user_prompt)
+    ])
+    mail_body = resp.content
+    gateway = ChannelGateway.get_instance()
+    dispatch_res = gateway.send_message("email", payload.get("recipient"), mail_body, subject=payload.get("subject"))
+    return {"recipient": payload.get("recipient"), "subject": payload.get("subject"),
+            "email_body": mail_body, "dispatched": dispatch_res}
+
+
+def telegram_alert_handler(payload: Dict[str, Any]) -> Any:
+    event_arg = payload.get("event_arg") or {}
+    sender = event_arg.get("sender", "Unknown Sender")
+    subject = event_arg.get("subject", "No Subject")
+    preview = event_arg.get("preview", "")[:120]
+    telegram_msg = (
+        f"🚨 [Octopussy Alert] New Email Received!\n"
+        f"• From: {sender}\n"
+        f"• Subject: {subject}\n"
+        f"• Preview: {preview}..."
+    )
+    from octopussy.channels.gateway import ChannelGateway
+    gateway = ChannelGateway.get_instance()
+    alert_res = gateway.send_message("telegram", payload.get("chat_id"), telegram_msg)
+    return {"event": "mail_arrived", "chat_id": payload.get("chat_id"), "alert": telegram_msg,
+            "dispatched": alert_res}
+
+
+_PATTERN_HANDLERS = {"newsletter_": newsletter_handler, "email_": email_handler,
+                     "telegram_alert_": telegram_alert_handler}
+
+
+def restore_pattern_handlers(scheduler: TaskScheduler) -> int:
+    """Register the default handlers for persisted pattern tasks that have none. Returns the count."""
+    restored = 0
+    for task in list(scheduler.tasks.values()):
+        if task.action_type in scheduler._action_handlers:
+            continue
+        for prefix, handler in _PATTERN_HANDLERS.items():
+            if task.action_type.startswith(prefix):
+                scheduler.register_handler(task.action_type, handler)
+                restored += 1
+                break
+    return restored
+
+
+def _register(sched: TaskScheduler, action_type: str, default_handler, custom_action) -> bool:
+    """Register the handler; returns True when it is a closure (task must not be persisted)."""
+    if custom_action:
+        sched.register_handler(action_type, custom_action)
+        return True
+    sched.register_handler(action_type, default_handler)
+    return False
+
 class AutonomousSchedulerPatterns:
     """Convenience builder and runner for production autonomous scheduling patterns."""
 
@@ -47,23 +129,10 @@ class AutonomousSchedulerPatterns:
         """
         sched = scheduler or TaskScheduler.get_instance()
         action_type = f"newsletter_{task_id}"
-
-        def _handler(payload):
-            if custom_action:
-                return custom_action(payload)
-            from octopussy.runtime import run_agent_task
-            search_query = payload.get("topic", topic)
-            return run_agent_task(
-                f"Research the latest developments on: {search_query}. Use the available tools "
-                f"(web_search, web_fetch, wiki_search, MCP tools) to collect current sources, then write "
-                f"a concise newsletter with key takeaways and source links. "
-                f"Format: {payload.get('format', newsletter_format)}.",
-                instructions="You are a professional automated tech curator. Only report facts found with tools.")
-
-        sched.register_handler(action_type, _handler)
+        transient = _register(sched, action_type, newsletter_handler, custom_action)
 
         interval_seconds = interval_hours * 3600.0
-        return sched.add_task(
+        task = sched.add_task(
             task_id=task_id,
             name=f"Recurring Newsletter: {topic} (Every {interval_hours}h)",
             action_type=action_type,
@@ -72,6 +141,9 @@ class AutonomousSchedulerPatterns:
             interval_seconds=interval_seconds,
             execute_at=time.time() + interval_seconds
         )
+        if transient:
+            sched.mark_transient(task_id)
+        return task
 
     @staticmethod
     def schedule_one_time_email(
@@ -89,41 +161,10 @@ class AutonomousSchedulerPatterns:
         """
         sched = scheduler or TaskScheduler.get_instance()
         action_type = f"email_{task_id}"
-
-        def _handler(payload):
-            if custom_action:
-                return custom_action(payload)
-            from octopussy.llm.factory import create_llm_provider
-            from octopussy.llm.base import Message
-            from octopussy.channels.gateway import ChannelGateway
-
-            user_prompt = payload.get("prompt") or f"Compose an executive status update email to {payload.get('recipient')} regarding {payload.get('subject')}."
-            llm = create_llm_provider()
-            resp = llm.generate([
-                Message(role="system", content="You are Octopussy Autonomous Mail Dispatcher."),
-                Message(role="user", content=user_prompt)
-            ])
-            mail_body = resp.content
-
-            # Dispatch via email channel gateway adapter if active
-            gateway = ChannelGateway.get_instance()
-            dispatch_res = gateway.send_message(
-                "email",
-                payload.get("recipient"),
-                mail_body,
-                subject=payload.get("subject")
-            )
-            return {
-                "recipient": payload.get("recipient"),
-                "subject": payload.get("subject"),
-                "email_body": mail_body,
-                "dispatched": dispatch_res
-            }
-
-        sched.register_handler(action_type, _handler)
+        transient = _register(sched, action_type, email_handler, custom_action)
         execute_timestamp = AutonomousSchedulerPatterns.calculate_next_time_epoch(target_time)
 
-        return sched.add_task(
+        task = sched.add_task(
             task_id=task_id,
             name=f"One-Time Email Dispatch to {recipient} at {target_time}",
             action_type=action_type,
@@ -131,6 +172,9 @@ class AutonomousSchedulerPatterns:
             trigger_type="once",
             execute_at=execute_timestamp
         )
+        if transient:
+            sched.mark_transient(task_id)
+        return task
 
     @staticmethod
     def schedule_email_to_telegram_alert(
@@ -146,39 +190,9 @@ class AutonomousSchedulerPatterns:
         sched = scheduler or TaskScheduler.get_instance()
         action_type = f"telegram_alert_{task_id}"
         event_name = "mail_arrived"
+        transient = _register(sched, action_type, telegram_alert_handler, custom_action)
 
-        def _handler(payload):
-            if custom_action:
-                return custom_action(payload)
-            event_arg = payload.get("event_arg") or {}
-            sender = event_arg.get("sender", "Unknown Sender")
-            subject = event_arg.get("subject", "No Subject")
-            preview = event_arg.get("preview", "")[:120]
-
-            telegram_msg = (
-                f"🚨 [Octopussy Alert] New Email Received!\n"
-                f"• From: {sender}\n"
-                f"• Subject: {subject}\n"
-                f"• Preview: {preview}..."
-            )
-
-            from octopussy.channels.gateway import ChannelGateway
-            gateway = ChannelGateway.get_instance()
-            alert_res = gateway.send_message(
-                "telegram",
-                payload.get("chat_id", telegram_chat_id),
-                telegram_msg
-            )
-            return {
-                "event": "mail_arrived",
-                "chat_id": payload.get("chat_id"),
-                "alert": telegram_msg,
-                "dispatched": alert_res
-            }
-
-        sched.register_handler(action_type, _handler)
-
-        return sched.add_task(
+        task = sched.add_task(
             task_id=task_id,
             name=f"Telegram Alert on Mail Arrival -> {telegram_chat_id}",
             action_type=action_type,
@@ -186,3 +200,6 @@ class AutonomousSchedulerPatterns:
             trigger_type="event",
             event_name=event_name
         )
+        if transient:
+            sched.mark_transient(task_id)
+        return task

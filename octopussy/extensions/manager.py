@@ -43,6 +43,8 @@ class ExtensionManager:
         self.custom_llm_providers: Dict[str, Type[BaseLLMProvider]] = {}
         self.custom_channel_adapters: Dict[str, BaseChannelAdapter] = {}
         self.custom_skill_paths: List[str] = []
+        self.errors: List[str] = []
+        self.loaded_files: List[str] = []
 
     def register_tool(self, tool_instance: BaseTool):
         """Programmatically register a custom tool."""
@@ -70,12 +72,11 @@ class ExtensionManager:
         dir_to_scan = target_dir or self.plugins_dir
         summary = {"tools": 0, "providers": 0, "channels": 0}
 
-        if not os.path.exists(dir_to_scan):
-            os.makedirs(dir_to_scan, exist_ok=True)
-            return summary
+        if not os.path.isdir(dir_to_scan):
+            return summary  # no plugin folder: nothing to load (the folder is not created)
 
-        for root, _, files in os.walk(dir_to_scan):
-            for file in files:
+        for root, _, files in sorted(os.walk(dir_to_scan)):
+            for file in sorted(files):
                 if file.endswith(".py") and not file.startswith("__"):
                     filepath = os.path.join(root, file)
                     mod_name = f"octopussy_plugin_{os.path.splitext(file)[0]}"
@@ -85,6 +86,7 @@ class ExtensionManager:
                             module = importlib.util.module_from_spec(spec)
                             sys.modules[mod_name] = module
                             spec.loader.exec_module(module)
+                            self.loaded_files.append(filepath)
 
                             # 1. Custom Tools export
                             if hasattr(module, "octopussy_tools"):
@@ -111,6 +113,7 @@ class ExtensionManager:
                                         self.register_channel_adapter(ch_name, adp)
                                         summary["channels"] += 1
                     except Exception as e:
+                        self.errors.append(f"plugin {filepath}: {type(e).__name__}: {e}")
                         logger.error(f"Failed to load plugin {filepath}: {e}")
 
         return summary

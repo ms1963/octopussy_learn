@@ -16,7 +16,8 @@ class SystemDoctor:
             "details": f"Python {sys.version.split()[0]}"
         })
         # Check storage
-        wiki_dir = os.environ.get("OCTOPUSSY_DATA_DIR", os.path.join(os.getcwd(), "data", "wiki"))
+        from octopussy.config import get_config
+        wiki_dir = get_config().wiki_path()
         try:
             os.makedirs(wiki_dir, exist_ok=True)
             test_f = os.path.join(wiki_dir, ".test_write")

@@ -1,6 +1,6 @@
 """
 Chat sessions of the web console. Sessions are persisted as JSON files in
-OCTO_SESSIONS_DIR (default data/sessions) and reloaded on start. API keys of
+OCTO_SESSIONS_DIR, memory.sessions_dir or <data_dir>/sessions and reloaded on start. API keys of
 per-session LLM settings are kept in memory only and never written to disk.
 """
 import os
@@ -22,7 +22,7 @@ class Session:
         self.title = title or f"Session {session_id[:8]}"
         self.created_at = time.time()
         self.last_active = time.time()
-        self.working_memory = WorkingMemory(max_turns=30)
+        self.working_memory = WorkingMemory(max_turns=get_config().memory.working_memory_max_turns)
         # llm_config: {"provider": ..., "model": ..., "base_url": ..., "api_key": ..., "fallback_provider": ..., "fallback_model": ..., "fallback_base_url": ...}
         self.llm_config = llm_config or {}
         self.messages: List[Dict[str, Any]] = []
@@ -50,7 +50,8 @@ class Session:
                     fallback_base_url=fallback_base_url,
                     fallback_api_key=self.llm_config.get("fallback_api_key", cfg.llm.fallback_api_key),
                     temperature=self.llm_config.get("temperature", cfg.llm.temperature),
-                    max_tokens=self.llm_config.get("max_tokens", cfg.llm.max_tokens)
+                    max_tokens=self.llm_config.get("max_tokens", cfg.llm.max_tokens),
+                    fallback_models=list(cfg.llm.fallback_models),
                 )
             )
             return create_llm_provider(custom_cfg)
@@ -108,7 +109,7 @@ class SessionManager:
     def __init__(self, storage_dir: Optional[str] = None):
         self._lock = threading.RLock()
         self._sessions: Dict[str, Session] = {}
-        self.storage_dir = storage_dir or os.getenv("OCTO_SESSIONS_DIR", os.path.join("data", "sessions"))
+        self.storage_dir = storage_dir or get_config().sessions_path()
         self._load_all()
         if "default" not in self._sessions:
             self._sessions["default"] = Session(session_id="default", user_id="default_user", title="Main Session")

@@ -41,13 +41,24 @@ class PlanAndExecuteAgent(BaseAgent):
         self.max_steps = max_steps
         self.max_iterations_per_step = max_iterations_per_step
 
-    def run(self, task: str) -> str:
+    def run(self, task: str, max_iterations: Optional[int] = None,
+            context: Optional[List[Message]] = None, attachments: Optional[List[Any]] = None) -> str:
+        """`context` (earlier turns) and `attachments` are given to the planner; `max_iterations`
+        overrides the ReACT steps per plan step."""
         from octopussy.agents.react import ReACTAgent
+        task = self.harness.check_input(task)
+        if max_iterations:
+            self.max_iterations_per_step = max_iterations
         self.notify("PLANNING", f"Generating execution plan for: {task}")
-        plan_prompt = (f"Break the task into the smallest useful number of sequential steps "
+        history = ""
+        if context:
+            history = "Conversation so far:\n" + "\n".join(
+                f"{m.role}: {m.content}" for m in context if getattr(m, "content", "")) + "\n\n"
+        plan_prompt = (f"{history}Break the task into the smallest useful number of sequential steps "
                        f"(at most {self.max_steps}). Answer only with the numbered steps, one per line.\n"
                        f"Task: {task}")
-        steps = parse_plan(self.llm.generate([Message(role="user", content=plan_prompt)]).content, self.max_steps)
+        plan_msg = Message(role="user", content=plan_prompt, attachments=list(attachments or []))
+        steps = parse_plan(self.llm.generate([plan_msg]).content, self.max_steps)
         if not steps:
             raise RuntimeError("The LLM returned no plan steps.")
 
@@ -67,6 +78,7 @@ class PlanAndExecuteAgent(BaseAgent):
         summary = "\n".join(f"Step {i} ({s}): {r}" for i, (s, r) in enumerate(zip(steps, results), 1))
         final_resp = self.llm.generate([Message(
             role="user", content=f"Task: {task}\nStep results:\n{summary}\nWrite the final answer.")]).content
+        final_resp = self.harness.check_output(final_resp)
         self.notify("COMPLETED", final_resp)
         return final_resp
 

@@ -64,6 +64,7 @@ class MCPServerHandler:
         harness: Optional[AgentHarness] = None,
         require_auth: bool = True,
         list_ttl_ms: int = 60_000,
+        wiki_dir: Optional[str] = None,
     ):
         from octopussy import __version__
         if require_auth and auth_manager is None:
@@ -73,6 +74,7 @@ class MCPServerHandler:
         self.server_name = server_name
         self.server_version = server_version or __version__
         self.workspace_dir = workspace_dir
+        self.wiki_dir = wiki_dir  # None = <workspace_dir>/wiki
         self.harness = harness or AgentHarness()
         self.require_auth = require_auth
         self.list_ttl_ms = list_ttl_ms
@@ -188,6 +190,8 @@ class MCPServerHandler:
         return out
 
     def _wiki_dir(self) -> Path:
+        if self.wiki_dir:
+            return Path(self.wiki_dir).resolve()
         return Path(self.workspace_dir, "wiki").resolve()
 
     def _m_resources_list(self, params, user):

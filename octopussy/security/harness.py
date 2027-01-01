@@ -16,11 +16,14 @@ Switching guardrails off needs ``AgentHarness.unsafe_without_guardrails()``,
 which is loud on purpose.
 """
 
+import dataclasses
 import json
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 from typing import Any, Callable, Dict, List, Optional, Set
 
 from octopussy.security.guardrails import (
@@ -45,6 +48,38 @@ def _risk_rank(risk: str) -> int:
     return RISK_LEVELS.index(risk) if risk in RISK_LEVELS else len(RISK_LEVELS)
 
 
+def lower_risk(a: str, b: str) -> str:
+    """The stricter of two risk levels."""
+    return a if _risk_rank(a) <= _risk_rank(b) else b
+
+
+_URL_RE = re.compile(r"(?i)\b(?:https?|wss?|ftp)://[^\s'\"<>]+")
+
+
+def host_allowed(host: str, allowed_domains) -> bool:
+    """`host` equals an allowed domain or is a subdomain of it."""
+    host = (host or "").lower().rstrip(".")
+    for d in allowed_domains:
+        d = d.lower().strip().lstrip("*").lstrip(".")
+        if d and (host == d or host.endswith("." + d)):
+            return True
+    return False
+
+
+def urls_in(value) -> List[str]:
+    """Every URL contained anywhere in a (nested) argument structure."""
+    found: List[str] = []
+    if isinstance(value, str):
+        found += _URL_RE.findall(value)
+    elif isinstance(value, dict):
+        for v in value.values():
+            found += urls_in(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            found += urls_in(v)
+    return found
+
+
 @dataclass
 class ToolPolicy:
     """
@@ -58,6 +93,8 @@ class ToolPolicy:
     max_output_chars: longer tool output is truncated.
     block_secret_exfiltration: refuse calls whose arguments contain secrets
                     when the tool is not ``safe`` (could send them out).
+    allowed_domains: empty = every host; otherwise every URL in the arguments of a
+                    tool call must point to one of these domains (or a subdomain).
     """
     allow: Optional[Set[str]] = None
     deny: Set[str] = field(default_factory=set)
@@ -66,6 +103,7 @@ class ToolPolicy:
     max_tool_calls: int = 25
     max_output_chars: int = 20_000
     block_secret_exfiltration: bool = True
+    allowed_domains: List[str] = field(default_factory=list)
 
     def __post_init__(self):
         if self.max_risk not in RISK_LEVELS:
@@ -77,11 +115,11 @@ class ToolPolicy:
     def restricted_to(self, names: Optional[List[str]]) -> "ToolPolicy":
         """Copy of this policy whose allow list is intersected with ``names``."""
         if names is None:
-            return ToolPolicy(self.allow, set(self.deny), self.max_risk, self.approver,
-                              self.max_tool_calls, self.max_output_chars, self.block_secret_exfiltration)
-        allowed = set(names) if self.allow is None else set(self.allow) & set(names)
-        return ToolPolicy(allowed, set(self.deny), self.max_risk, self.approver,
-                          self.max_tool_calls, self.max_output_chars, self.block_secret_exfiltration)
+            allowed = None if self.allow is None else set(self.allow)
+        else:
+            allowed = set(names) if self.allow is None else set(self.allow) & set(names)
+        return dataclasses.replace(self, allow=allowed, deny=set(self.deny),
+                                   allowed_domains=list(self.allowed_domains))
 
     def is_visible(self, name: str) -> bool:
         return name not in self.deny and (self.allow is None or name in self.allow)
@@ -93,6 +131,12 @@ class ToolPolicy:
             hits = find_secrets(json.dumps(arguments, ensure_ascii=False, default=str))
             if hits:
                 raise PolicyViolation(f"Arguments of '{t_def.name}' contain a secret; call refused.")
+        if self.allowed_domains:
+            for url in urls_in(arguments):
+                host = urlparse(url).hostname or ""
+                if not host_allowed(host, self.allowed_domains):
+                    raise PolicyViolation(
+                        f"Host '{host}' is not in security.allowed_domains; call of '{t_def.name}' refused.")
         if _risk_rank(t_def.risk) > _risk_rank(self.max_risk):
             if self.approver is None:
                 raise PolicyViolation(
@@ -238,5 +282,5 @@ class AgentHarness:
 
 __all__ = [
     "AgentHarness", "ToolPolicy", "GuardedToolExecutor", "ToolResult",
-    "PolicyViolation", "wrap_untrusted",
+    "PolicyViolation", "wrap_untrusted", "lower_risk", "host_allowed", "urls_in",
 ]

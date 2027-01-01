@@ -17,6 +17,7 @@ import json
 import io
 import math
 import subprocess
+import time
 import urllib.request
 import urllib.parse
 from html.parser import HTMLParser
@@ -233,6 +234,18 @@ def python_repl(code: str) -> str:
         sys.stdout = old_stdout
 
 
+def _check_allowed_host(url: str) -> None:
+    """Enforce security.allowed_domains for the network tools (empty list = every host)."""
+    from octopussy.config import get_config
+    from octopussy.security.harness import host_allowed
+    allowed = get_config().security.allowed_domains
+    if not allowed:
+        return
+    host = urllib.parse.urlparse(url).hostname or ""
+    if not host_allowed(host, allowed):
+        raise PermissionError(f"Host '{host}' is not in security.allowed_domains")
+
+
 @tool(
     name="http_request",
     description="Perform HTTP GET/POST/PUT/DELETE requests with custom headers and JSON body.",
@@ -249,6 +262,7 @@ def http_request(
     timeout_sec: int = 10
 ) -> str:
     """Send an HTTP request via urllib.request and return the response."""
+    _check_allowed_host(url)
     try:
         method = method.upper()
         payload = data.encode("utf-8") if data else None
@@ -318,15 +332,23 @@ def system_self_diagnose(auto_repair: bool = True) -> str:
     return json.dumps(report, indent=2)
 
 
+def _configured_wiki(wiki_dir: Optional[str]) -> KarpathyLLMWiki:
+    """The wiki of the configuration (memory.wiki_dir / OCTOPUSSY_WIKI_DIR / <data_dir>/wiki)."""
+    from octopussy.config import get_config
+    cfg = get_config()
+    return KarpathyLLMWiki(cfg.resolve(wiki_dir) if wiki_dir else cfg.wiki_path(),
+                           auto_synthesis=cfg.memory.auto_synthesis)
+
+
 @tool(
     name="wiki_search",
     description="Search Andrey Karpathy's LLM Wiki knowledge graph for articles and concept synthesis.",
     risk="safe",
-    params={"query": "Search words", "wiki_dir": "Wiki directory"},
+    params={"query": "Search words", "wiki_dir": "Wiki directory (default: the configured wiki)"},
 )
-def wiki_search(query: str, wiki_dir: str = "data/wiki") -> str:
+def wiki_search(query: str, wiki_dir: Optional[str] = None) -> str:
     """Search the LLM Wiki graph."""
-    wiki = KarpathyLLMWiki(wiki_dir)
+    wiki = _configured_wiki(wiki_dir)
     res = wiki.search(query)
     if not res:
         return f"No wiki pages found matching query: '{query}'."
@@ -339,11 +361,12 @@ def wiki_search(query: str, wiki_dir: str = "data/wiki") -> str:
 @tool(
     name="wiki_write",
     description="Synthesize or update a knowledge page in Andrey Karpathy's LLM Wiki and update index.",
-    params={"title": "Page title", "content": "Markdown content", "wiki_dir": "Wiki directory"},
+    params={"title": "Page title", "content": "Markdown content",
+            "wiki_dir": "Wiki directory (default: the configured wiki)"},
 )
-def wiki_write(title: str, content: str, wiki_dir: str = "data/wiki") -> str:
+def wiki_write(title: str, content: str, wiki_dir: Optional[str] = None) -> str:
     """Create or append to an LLM Wiki knowledge page."""
-    wiki = KarpathyLLMWiki(wiki_dir)
+    wiki = _configured_wiki(wiki_dir)
     path = wiki.add_page(title, content)
     return f"Wiki page successfully written to '{path}'. LLM Wiki Index updated."
 
@@ -387,6 +410,7 @@ def web_search(query: str, max_results: int = 5) -> str:
     max_results = max(1, min(int(max_results), 20))
     searx = os.getenv("OCTO_SEARXNG_URL")
     engine = "SearXNG" if searx else "DuckDuckGo"
+    _check_allowed_host(searx or "https://html.duckduckgo.com/")
     try:
         results = _searxng_search(searx, query, max_results) if searx else _duckduckgo_search(query, max_results)
     except Exception as e:
@@ -407,9 +431,10 @@ def web_search(query: str, max_results: int = 5) -> str:
 )
 def web_fetch(url: str, timeout_sec: int = 10) -> str:
     """Fetch URL and extract clean, readable plain text from HTML."""
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    _check_allowed_host(url)
     try:
-        if not url.startswith(("http://", "https://")):
-            url = "https://" + url
         req = urllib.request.Request(
             url,
             headers={"User-Agent": "Octopussy-Agent/2026.1 (Robots-Compliant Web Reader)"}
@@ -443,9 +468,10 @@ def create_agent(name: str, role: str, description: str, skills: Optional[List[s
         "description": description,
         "skills": skills_list,
         "status": "READY",
-        "created_at": "2026-12-01"
+        "created_at": time.strftime("%Y-%m-%d"),
     }
-    target_dir = "data/agents"
+    from octopussy.config import get_config
+    target_dir = get_config().agents_path()
     os.makedirs(target_dir, exist_ok=True)
     file_path = os.path.join(target_dir, f"{name.lower().replace(' ', '_')}.json")
     with open(file_path, "w", encoding="utf-8") as f:
