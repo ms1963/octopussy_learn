@@ -18,7 +18,7 @@ class FailoverLLMProvider(BaseLLMProvider):
     """
     def __init__(self, primary, fallbacks: Optional[List[BaseLLMProvider]] = None,
                  failure_threshold: int = 2, recovery_time: float = 15.0,
-                 retry=None, rate_limiter=None):
+                 retry=None, rate_limiter=None, defaults: Optional[dict] = None):
         if isinstance(primary, list):
             self.primary = primary[0]
             self.fallbacks = list(primary[1:]) + (fallbacks or [])
@@ -26,6 +26,8 @@ class FailoverLLMProvider(BaseLLMProvider):
             self.primary = primary
             self.fallbacks = fallbacks or []
         self.retry = retry
+        # Generation defaults of the configuration (llm.temperature, llm.max_tokens); a caller's value wins.
+        self.defaults = {k: v for k, v in (defaults or {}).items() if v is not None}
         self.rate_limiter = rate_limiter
         self.breakers = {}
         for p in [self.primary] + self.fallbacks:
@@ -43,6 +45,7 @@ class FailoverLLMProvider(BaseLLMProvider):
         return self.retry.execute(provider.generate, messages, **kwargs)
 
     def generate(self, messages: List[Message], **kwargs) -> LLMResponse:
+        kwargs = {**self.defaults, **kwargs}
         if self.rate_limiter is not None:
             self.rate_limiter.acquire()
         providers = [self.primary] + self.fallbacks
@@ -62,6 +65,7 @@ class FailoverLLMProvider(BaseLLMProvider):
         raise RuntimeError(f"All LLM providers in failover chain exhausted. Last error: {last_error}")
 
     def generate_stream(self, messages: List[Message], **kwargs) -> Iterator[str]:
+        kwargs = {**self.defaults, **kwargs}
         if self.rate_limiter is not None:
             self.rate_limiter.acquire()
         providers = [self.primary] + self.fallbacks

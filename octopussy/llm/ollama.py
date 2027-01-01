@@ -16,9 +16,17 @@ class OllamaProvider(BaseLLMProvider):
         self.timeout = resolved_timeout
         self.model = model
         self.base_url = base_url.rstrip("/")
+        # Ollama's own context window is small and silently truncates long prompts (system prompt + tools).
+        self.num_ctx = int(os.getenv("OLLAMA_NUM_CTX", "16384"))
 
     def get_model_name(self) -> str:
         return f"ollama/{self.model}"
+
+    def _options(self, **kwargs) -> Dict[str, Any]:
+        options = {"temperature": kwargs.get("temperature", 0.7), "num_ctx": self.num_ctx}
+        if kwargs.get("max_tokens"):
+            options["num_predict"] = int(kwargs["max_tokens"])
+        return options
 
     def generate(self, messages: List[Message], **kwargs) -> LLMResponse:
         url = f"{self.base_url}/api/chat"
@@ -26,9 +34,7 @@ class OllamaProvider(BaseLLMProvider):
             "model": self.model,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
             "stream": False,
-            "options": {
-                "temperature": kwargs.get("temperature", 0.7)
-            }
+            "options": self._options(**kwargs)
         }
         start = time.perf_counter()
         resp = requests.post(url, json=payload, timeout=self.timeout)
@@ -58,9 +64,7 @@ class OllamaProvider(BaseLLMProvider):
             "model": self.model,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
             "stream": True,
-            "options": {
-                "temperature": kwargs.get("temperature", 0.7)
-            }
+            "options": self._options(**kwargs)
         }
         resp = requests.post(url, json=payload, stream=True, timeout=self.timeout)
         resp.raise_for_status()

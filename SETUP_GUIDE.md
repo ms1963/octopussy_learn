@@ -39,7 +39,7 @@ export OCTO_LLM_MODEL=qwen2.5:3b
 ```bash
 export OPENROUTER_API_KEY="sk-or-..."
 export OCTO_LLM_PROVIDER=openrouter
-export OCTO_LLM_MODEL=openai/gpt-4o-mini
+export OCTO_LLM_MODEL=openai/gpt-5.4-mini
 ```
 
 On Windows PowerShell use `$env:NAME="value"` instead of `export`.

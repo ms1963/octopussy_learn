@@ -1,17 +1,14 @@
 # ==============================================================================
 # Octopussy Agentic AI Platform — Complete Production Configuration
-# Version: 1.2.0 (POSIX & GoF Pattern Compliant)
+# Works with Octopussy 2.1 (check it: python3 -m octopussy.cli -c config.yaml doctor)
 # ==============================================================================
 
 # ------------------------------------------------------------------------------
 # 1. CORE APPLICATION RUNTIME
 # ------------------------------------------------------------------------------
-name: "Octopussy"
-env: "production"                 # Options: development, staging, production
 log_level: "INFO"                 # Options: DEBUG, INFO, WARNING, ERROR, CRITICAL
 data_dir: "data"
 plugins_dir: "plugins"
-default_language: "en"            # Options: en, de, fr, es, it, zh, ja
 subagent_limit: 8
 
 # ------------------------------------------------------------------------------
@@ -20,7 +17,7 @@ subagent_limit: 8
 llm:
   # Primary LLM Provider
   provider: "openrouter"          # Primary: openrouter (Gateway to 200+ models)
-  model: "openai/gpt-4o-mini"     # Target Model: openai/gpt-4o-mini
+  model: "openai/gpt-5.4-mini"    # any model id of https://openrouter.ai/models
   base_url: "https://openrouter.ai/api/v1"
   api_key: "${OPENROUTER_API_KEY}" # Injected via environment or direct string
   temperature: 0.7
@@ -42,18 +39,11 @@ llm:
 # 3. JEV SYSTEM-1 CALIBRATED DECISION ENGINE (Michael Stal Reflex Architecture)
 # ------------------------------------------------------------------------------
 jev:
-  enabled: true                   # Enable sub-millisecond reflex routing
-  mode: "system1"                 # Options: system1 (reflex fast-path), system2 (deep deliberate)
-  confidence_threshold: 0.85      # Confidence boundary to trigger reflex vs full LLM deliberation
-  temperature_scaling: 1.2        # Probability smoothing factor for calibrated decision making
-  calibration_window: 100         # Rolling evaluation window for score calibration
-  fast_path_intents:              # Intents evaluated for instantaneous reflex execution (< 1ms)
-    - "calculation"
-    - "query_status"
-    - "wiki_search"
-    - "help"
-    - "system_diagnostics"
-    - "decompose_and_plan"
+  enabled: true                   # Jev picks a routing hint (e.g. plan first or answer directly)
+  base_url: "https://openrouter.ai/api/v1"
+  model: "typesafe/jev-1.16"      # Jev model on OpenRouter
+  api_key_env: "OPENROUTER_API_KEY"   # name of the env var with the key
+  timeout: 10
 
 # ------------------------------------------------------------------------------
 # 4. MCP 2.0 (MODEL CONTEXT PROTOCOL) CLIENT & SERVER
@@ -66,20 +56,20 @@ mcp:
     - name: "polyglot_examples"
       transport: "stdio"          # Options: stdio, http (Streamable HTTP)
       command: ["python3", "-m", "octopussy.mcp", "--tools-dir", "examples/polyglot_tools"]
-      url: null
+      cwd: "."                    # relative to the folder of this file
       protocol_version: "2026-07-28"
       timeout: 30
       env:
         PYTHONUNBUFFERED: "1"
 
-    - name: "remote_gateway"
-      transport: "http"
-      command: null
-      url: "http://127.0.0.1:8765/mcp"
-      auth_token_env: "OCTOPUSSY_MCP_TOKEN"   # name of the env var with the bearer key
-      protocol_version: "2026-07-28"
-      timeout: 45
-      env: {}
+    # A remote server (Streamable HTTP). Remove the comment signs once the server runs;
+    # a server that cannot be reached is reported as an error at every start.
+    # - name: "remote_gateway"
+    #   transport: "http"
+    #   url: "http://127.0.0.1:8765/mcp"
+    #   auth_token_env: "OCTOPUSSY_MCP_TOKEN"   # name of the env var with the bearer key
+    #   protocol_version: "2026-07-28"
+    #   timeout: 45
 
 # ------------------------------------------------------------------------------
 # 4b. HARNESS GUARDRAILS, POLYGLOT TOOLS, AGENT SKILLS, SELF-LEARNING
@@ -127,21 +117,15 @@ resilience:
 memory:
   working_memory:
     max_turns: 30                 # Sliding conversation context window
-  episodic_memory:
-    storage_path: "data/memory/episodic.json"
-    auto_flush_interval: 60       # Periodic write to persistent storage (seconds)
-  wiki:                           # wiki lives in <data_dir>/wiki; set root_path to move it
-    auto_link: true
+  auto_synthesis: true            # wiki_write refreshes INDEX.md after every page
+  # wiki:
+  #   root_path: "wiki"           # default <data_dir>/wiki
 
 # ------------------------------------------------------------------------------
 # 7. MULTI-AGENT WORKFLOWS & COLLABORATION PATTERNS
 # ------------------------------------------------------------------------------
 workflows:
   default_engine: "react"         # Options: react, plan_execute, reflection, judge
-  pipeline:
-    max_stages: 10
-  blackboard:
-    consensus_quorum: 0.67
   coordinator:
     parallel_workers: 4
 
@@ -149,7 +133,6 @@ workflows:
 # 8. MULTI-MODAL & CHANNELS GATEWAY
 # ------------------------------------------------------------------------------
 channels:
-  gateway_enabled: true
   webhook:                        # inbound HTTP endpoint (started by `ui` and `serve`)
     enabled: false                # or OCTO_WEBHOOK_ENABLED=true
     bind_host: "127.0.0.1"        # or OCTO_WEBHOOK_HOST; 0.0.0.0 only behind TLS/reverse proxy
@@ -184,7 +167,6 @@ scheduler:
 security:
   require_login: true             # web console needs an API key (OCTOPUSSY_REQUIRE_LOGIN=false to disable)
   secret_key: "${OCTO_SECRET_KEY}"   # signs session cookies; generated in <data_dir>/auth when unset
-  enable_guardrails: true
   token_budget_default: 100000    # tokens per user and budget_period (0 = unlimited)
   token_budget_global: 1000000    # tokens of all users per budget_period (0 = unlimited)
   budget_period: "monthly"        # daily | monthly | total

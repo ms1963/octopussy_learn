@@ -1,0 +1,22 @@
+{
+  "llm": {
+    "provider": "openai",
+    "model": "gpt-6-luna",
+    "base_url": "https://api.openai.com/v1",
+    "api_key": "${OPENAI_API_KEY}",
+    "fallback_provider": "groq",
+    "fallback_model": "openai/gpt-oss-120b",
+    "fallback_base_url": "https://api.groq.com/openai/v1",
+    "fallback_api_key": "${GROQ_API_KEY}",
+    "temperature": 0.7,
+    "max_tokens": 2048
+  },
+  "jev": {
+    "enabled": false
+  },
+  "mcp": {
+    "enabled": true,
+    "servers": []
+  },
+  "log_level": "INFO"
+}

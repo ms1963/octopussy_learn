@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Sample configurations (`octopussy*.json`, `config.yaml`, `examples/llm_configs/`): retired or deprecated model ids replaced, keys without effect removed, API keys only as `${VAR}` references.
+- `llm.temperature` and `llm.max_tokens` of the configuration are now applied.
+- OpenAI-compatible providers retry with `max_completion_tokens` (or without a rejected parameter) after HTTP 400.
+- Ollama: prompts are no longer cut to Ollama's small default context (`num_ctx` 16384, override with `OLLAMA_NUM_CTX`); `max_tokens` is sent as `num_predict`.
+- stdio MCP servers start in the folder of the config file (new key `cwd`) and `python`/`python3` use the running interpreter.
+
+### Added
+- Unknown or ineffective configuration keys and literal secrets are reported as warnings.
+
+### Changed
+- Renamed samples: `octopussy_openrouter_gpt4o_mini_{jev,nojev}.json` → `octopussy_openrouter_{jev,nojev}.json`, `6_openai_gpt4o_to_groq.json` → `6_openai_to_groq.json`.
+
 ## [2.1.0] - 2027-01-01
 
 This release removes every item of the former "Known limitations" list and contains all changes of PR #2 (real systems only).

@@ -48,6 +48,8 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         self.extra_headers = extra_headers or {}
         self.extra_params = extra_params or {}
         self.timeout = float(os.getenv("OCTO_LLM_TIMEOUT", timeout))
+        self._use_completion_tokens = False   # learned from an HTTP 400 of the server
+        self._dropped_params: set = set()
 
     def get_model_name(self) -> str:
         return f"{self.provider_name}/{self.model}"
@@ -76,28 +78,67 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             url += "?api-version=" + os.getenv("AZURE_OPENAI_API_VERSION", "2024-10-21")
         return url
 
-    def generate(self, messages: List[Message], **kwargs) -> LLMResponse:
-        url = self._completions_url()
-        headers = {
-            "Content-Type": "application/json",
-            **self.extra_headers
-        }
+    def _headers(self) -> Dict[str, str]:
+        headers = {"Content-Type": "application/json", **self.extra_headers}
         if self.api_key:
             if "azure" in self.provider_name and "api-key" not in headers:
                 headers["api-key"] = self.api_key
             else:
                 headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
 
-        payload = {
-            "model": self.model,
-            "messages": self._format_messages(messages),
-            "temperature": kwargs.get("temperature", 0.7),
-            "max_tokens": kwargs.get("max_tokens", 4096),
-            **self.extra_params
-        }
+    def _payload(self, messages: List[Message], stream: bool, **kwargs) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {"model": self.model, "messages": self._format_messages(messages)}
+        if "temperature" not in self._dropped_params:
+            payload["temperature"] = kwargs.get("temperature", 0.7)
+        # OpenAI replaced max_tokens by max_completion_tokens; its current models reject max_tokens.
+        token_key = "max_completion_tokens" if (self.provider_name == "openai" or self._use_completion_tokens) \
+            else "max_tokens"
+        payload[token_key] = kwargs.get("max_tokens", 4096)
+        if stream:
+            payload["stream"] = True
+        payload.update(self.extra_params)
+        return payload
 
+    def _adapt_to_rejection(self, payload: Dict[str, Any], resp) -> bool:
+        """
+        Adjust the payload when the server rejected one of the sampling parameters (HTTP 400),
+        e.g. newer OpenAI models: "Unsupported parameter: 'max_tokens' ... use 'max_completion_tokens'"
+        or "Unsupported value: 'temperature' ... Only the default (1) value is supported".
+        Returns True when the request should be sent again. The adjustment is kept for later calls.
+        """
+        if getattr(resp, "status_code", 0) != 400:
+            return False
+        try:
+            text = str(resp.text).lower()
+        except Exception:
+            return False
+        if "max_tokens" in payload and "max_tokens" in text and "max_completion_tokens" in text:
+            payload["max_completion_tokens"] = payload.pop("max_tokens")
+            self._use_completion_tokens = True
+            return True
+        if "temperature" in payload and "temperature" in text and any(
+                w in text for w in ("unsupported", "not supported", "does not support", "only the default")):
+            payload.pop("temperature")
+            self._dropped_params.add("temperature")
+            return True
+        return False
+
+    def _post(self, payload: Dict[str, Any], stream: bool = False):
+        url, headers = self._completions_url(), self._headers()
+        for _ in range(3):                     # at most two parameter adjustments
+            if stream:
+                resp = requests.post(url, json=payload, headers=headers, stream=True, timeout=self.timeout)
+            else:
+                resp = requests.post(url, json=payload, headers=headers, timeout=self.timeout)
+            if not self._adapt_to_rejection(payload, resp):
+                break
+        return resp
+
+    def generate(self, messages: List[Message], **kwargs) -> LLMResponse:
+        payload = self._payload(messages, stream=False, **kwargs)
         start = time.perf_counter()
-        resp = requests.post(url, json=payload, headers=headers, timeout=self.timeout)
+        resp = self._post(payload)
         latency = (time.perf_counter() - start) * 1000.0
         resp.raise_for_status()
         data = resp.json()
@@ -120,27 +161,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         )
 
     def generate_stream(self, messages: List[Message], **kwargs) -> Iterator[str]:
-        url = self._completions_url()
-        headers = {
-            "Content-Type": "application/json",
-            **self.extra_headers
-        }
-        if self.api_key:
-            if "azure" in self.provider_name and "api-key" not in headers:
-                headers["api-key"] = self.api_key
-            else:
-                headers["Authorization"] = f"Bearer {self.api_key}"
-
-        payload = {
-            "model": self.model,
-            "messages": self._format_messages(messages),
-            "temperature": kwargs.get("temperature", 0.7),
-            "max_tokens": kwargs.get("max_tokens", 4096),
-            "stream": True,
-            **self.extra_params
-        }
-
-        resp = requests.post(url, json=payload, headers=headers, stream=True, timeout=self.timeout)
+        resp = self._post(self._payload(messages, stream=True, **kwargs), stream=True)
         resp.raise_for_status()
 
         for line in resp.iter_lines():
