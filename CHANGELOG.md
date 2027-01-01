@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Tool calls that a model writes as tags are executed instead of being returned as the answer: `<tool name="x">{...}</tool>`, `<tool-name="x">("k": "v")</tool>`, `<tool_call>{...}</tool_call>`, `<function=x>{...}</function>`, `<invoke name="x"><parameter ...>`, also with typographic quotes. Native Ollama `tool_calls` are read as well. Reported with Ollama and muse-glimmer.
+- Story and other writing requests: the agent no longer sees `llm_generate` (a nested, slow second LLM call) unless `allowed_tools` names it; the prompt tells the model to write text itself. A call to the hidden tool gets a hint to answer directly.
+- Ollama: `"think": false` is sent by default, so reasoning models answer without a long thinking phase (`OLLAMA_THINK=true|default` changes it); `<think>` blocks are removed from answers.
+- Scheduler: a long-running task no longer blocks the other tasks (each run has its own thread).
+
+### Added
+- Scheduler: **task description** field in the web UI, API (`description`) and CLI (`--task`); for `agent_task` it is the agent's instruction (required).
+- Scheduler: one-time tasks at a time (`at: "16:00"` or `"2027-01-05 16:00"`, UI date-time field) and daily tasks (`trigger_type: "daily"`, `time_of_day: "08:00"`, optional `weekdays`); `scheduler.timezone`.
+- Scheduler: run history with the full result of each run in `data/scheduler/history.jsonl`; UI "History" panel with next run, last run and last result per task; `GET /api/scheduler/history`; `POST /api/scheduler/toggle`; `run_now` with `"background": true`.
+- CLI `octopussy schedule list|add|remove|pause|resume|run|history`. A running UI or `serve` picks up tasks added by the CLI.
+
 ## [2.2.1] - 2027-01-01
 
 Documentation release; no code changes.

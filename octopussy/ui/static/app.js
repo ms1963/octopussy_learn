@@ -489,6 +489,7 @@ function safeStorageGet(key, fallback) {
       const modal = document.getElementById('scheduler-modal');
       modal.style.setProperty('display', 'flex', 'important');
       modal.style.setProperty('pointer-events', 'auto', 'important');
+      updateSchedulerForm();
       await loadSchedulerTasks();
     }
     function closeSchedulerModal() {
@@ -497,6 +498,24 @@ function safeStorageGet(key, fallback) {
       modal.style.setProperty('pointer-events', 'none', 'important');
     }
 
+    function fmtTime(ts) {
+      if (!ts) return '—';
+      const d = new Date(ts * 1000);
+      return d.toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+    }
+
+    function updateSchedulerForm() {
+      const kind = document.getElementById('sched-kind').value;
+      const type = document.getElementById('sched-type').value;
+      document.getElementById('sched-interval-box').style.display = kind === 'interval' ? 'inline' : 'none';
+      document.getElementById('sched-once-box').style.display = kind === 'once' ? 'inline' : 'none';
+      document.getElementById('sched-daily-box').style.display = kind === 'daily' ? 'inline' : 'none';
+      document.getElementById('sched-days-box').style.display = kind === 'daily' ? 'flex' : 'none';
+      document.getElementById('sched-desc-row').style.display = type === 'agent_task' ? 'flex' : 'none';
+    }
+
+    let schedulerOpenHistory = null;
+
     async function loadSchedulerTasks() {
       try {
         const res = await fetch('/api/scheduler');
@@ -504,22 +523,36 @@ function safeStorageGet(key, fallback) {
         const list = document.getElementById('scheduler-task-list');
         list.innerHTML = '';
         if (!data.tasks || data.tasks.length === 0) {
-          list.innerHTML = '<div style="font-size:0.75rem; color:var(--text-muted);">No active scheduled tasks.</div>';
+          list.innerHTML = '<div style="font-size:0.75rem; color:var(--text-muted);">No scheduled tasks.</div>';
           return;
         }
         data.tasks.forEach(t => {
           const div = document.createElement('div');
-          div.style.cssText = "background: rgba(15,23,42,0.8); border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-size: 0.78rem; display: flex; justify-content: space-between; align-items: center;";
+          div.style.cssText = "background: rgba(15,23,42,0.8); border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-size: 0.78rem; display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;";
+          const color = t.last_status === 'success' ? 'var(--accent-emerald)' : (t.last_status === 'failed' ? '#f87171' : 'var(--accent-amber)');
+          const desc = t.description ? `<div style="margin-top:3px;">${escapeHtml(t.description)}</div>` : '';
+          const last = t.last_result ? `<div style="margin-top:3px; color:var(--text-muted); white-space:pre-wrap;">Last result: ${escapeHtml(t.last_result.slice(0, 200))}${t.last_result.length > 200 ? '…' : ''}</div>` : '';
           div.innerHTML = `
-            <div>
-              <b>${t.name}</b> <span class="stat-badge">${t.action_type}</span><br>
-              <span style="color:var(--text-muted); font-size: 0.72rem;">Runs every ${t.interval_seconds}s • Status: <span style="color: ${t.last_status==='success'?'var(--accent-emerald)':'var(--accent-amber)'}">${t.last_status}</span> (Runs: ${t.run_count})</span>
+            <div style="min-width:0;">
+              <b>${escapeHtml(t.name)}</b> <span class="stat-badge">${escapeHtml(t.action_type)}</span>${t.enabled ? '' : ' <span class="stat-badge">paused</span>'}
+              ${desc}
+              <div style="color:var(--text-muted); font-size: 0.72rem; margin-top:3px;">
+                ${escapeHtml(t.schedule || '')} • Next run: ${t.next_run ? fmtTime(t.next_run) : '—'} • Last run: ${fmtTime(t.last_run)}<br>
+                Status: <span style="color:${color}">${escapeHtml(t.last_status)}</span> (Runs: ${t.run_count})
+              </div>
+              ${last}
             </div>
-            <div style="display:flex; gap:6px;">
-              <button class="action-btn" onclick="runTaskNow('${t.id}')">Run Now</button>
-              <button class="action-btn" onclick="deleteTask('${t.id}')">✕</button>
+            <div style="display:flex; gap:6px; flex-shrink:0;">
+              <button class="action-btn" data-act="run">Run Now</button>
+              <button class="action-btn" data-act="history">History</button>
+              <button class="action-btn" data-act="toggle">${t.enabled ? 'Pause' : 'Resume'}</button>
+              <button class="action-btn" data-act="delete" title="Delete">✕</button>
             </div>
           `;
+          div.querySelector('[data-act="run"]').onclick = () => runTaskNow(t.id);
+          div.querySelector('[data-act="history"]').onclick = () => showTaskHistory(t.id, t.name);
+          div.querySelector('[data-act="toggle"]').onclick = () => toggleTask(t.id, !t.enabled);
+          div.querySelector('[data-act="delete"]').onclick = () => deleteTask(t.id);
           list.appendChild(div);
         });
       } catch(e) {
@@ -528,23 +561,36 @@ function safeStorageGet(key, fallback) {
     }
 
     async function createScheduledTask() {
+      const err = document.getElementById('sched-error');
+      err.textContent = '';
       const name = document.getElementById('sched-name').value.trim();
       const actionType = document.getElementById('sched-type').value;
-      const intervalSec = parseFloat(document.getElementById('sched-interval').value) || 60;
-      if (!name) return;
-
-      await fetch('/api/scheduler', {
+      const description = document.getElementById('sched-desc').value.trim();
+      const kind = document.getElementById('sched-kind').value;
+      if (!name) { err.textContent = 'Please enter a task name.'; return; }
+      if (actionType === 'agent_task' && !description) { err.textContent = 'Please describe what the agent should do.'; return; }
+      const body = { task_id: 'task_' + Date.now().toString(36), name, action_type: actionType, trigger_type: kind };
+      if (actionType === 'agent_task') body.description = description;
+      if (kind === 'interval') {
+        body.interval_seconds = parseFloat(document.getElementById('sched-interval').value) || 60;
+      } else if (kind === 'once') {
+        const at = document.getElementById('sched-at').value;   // "YYYY-MM-DDTHH:MM" local time
+        if (!at) { err.textContent = 'Please choose date and time.'; return; }
+        body.execute_at = new Date(at).getTime() / 1000;         // browser time zone -> epoch
+        if (body.execute_at < Date.now() / 1000) { err.textContent = 'That time is in the past.'; return; }
+      } else if (kind === 'daily') {
+        body.time_of_day = document.getElementById('sched-time').value || '08:00';
+        body.weekdays = Array.from(document.querySelectorAll('.sched-day:checked')).map(c => parseInt(c.value, 10));
+      }
+      const res = await fetch('/api/scheduler', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          task_id: 'task_' + Date.now().toString(36),
-          name: name,
-          action_type: actionType,
-          trigger_type: 'interval',
-          interval_seconds: intervalSec
-        })
+        body: JSON.stringify(body)
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { err.textContent = data.error || ('Error ' + res.status); return; }
       document.getElementById('sched-name').value = '';
+      document.getElementById('sched-desc').value = '';
       await loadSchedulerTasks();
     }
 
@@ -552,7 +598,27 @@ function safeStorageGet(key, fallback) {
       await fetch('/api/scheduler/run_now', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ task_id: taskId })
+        body: JSON.stringify({ task_id: taskId, background: true })
+      });
+      await loadSchedulerTasks();
+      // Agent runs take a while: refresh until the run shows up.
+      let tries = 0;
+      const timer = setInterval(async () => {
+        tries += 1;
+        await loadSchedulerTasks();
+        if (schedulerOpenHistory === taskId) await showTaskHistory(taskId);
+        if (tries >= 60) clearInterval(timer);
+        const res = await fetch('/api/scheduler').then(r => r.json()).catch(() => null);
+        const t = res && res.tasks ? res.tasks.find(x => x.id === taskId) : null;
+        if (!t || t.last_status !== 'running') { if (tries > 1) clearInterval(timer); }
+      }, 5000);
+    }
+
+    async function toggleTask(taskId, enabled) {
+      await fetch('/api/scheduler/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ task_id: taskId, enabled })
       });
       await loadSchedulerTasks();
     }
@@ -563,7 +629,38 @@ function safeStorageGet(key, fallback) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ task_id: taskId })
       });
+      if (schedulerOpenHistory === taskId) closeTaskHistory();
       await loadSchedulerTasks();
+    }
+
+    async function showTaskHistory(taskId, name) {
+      schedulerOpenHistory = taskId;
+      const box = document.getElementById('sched-history-box');
+      const list = document.getElementById('sched-history-list');
+      if (name) document.getElementById('sched-history-title').textContent = 'Run history: ' + name;
+      box.style.display = 'flex';
+      const res = await fetch('/api/scheduler/history?task_id=' + encodeURIComponent(taskId) + '&limit=50');
+      const data = await res.json().catch(() => ({ history: [] }));
+      list.innerHTML = '';
+      if (!data.history || data.history.length === 0) {
+        list.innerHTML = '<div style="font-size:0.75rem; color:var(--text-muted);">No runs yet.</div>';
+        return;
+      }
+      data.history.forEach(r => {
+        const item = document.createElement('details');
+        item.style.cssText = "background: rgba(15,23,42,0.8); border: 1px solid var(--border); border-radius: 8px; padding: 8px; font-size: 0.75rem;";
+        const color = r.status === 'success' ? 'var(--accent-emerald)' : '#f87171';
+        const text = r.error ? ('Error: ' + r.error) : (r.result || '(no output)');
+        item.innerHTML = `<summary style="cursor:pointer;">${fmtTime(r.timestamp)} • <span style="color:${color}">${escapeHtml(r.status)}</span> • ${escapeHtml(r.trigger || 'schedule')} • ${r.duration_s != null ? r.duration_s + ' s' : ''}</summary>
+          <pre style="white-space: pre-wrap; word-break: break-word; margin: 6px 0 0 0; font-family: inherit;">${escapeHtml(text)}</pre>`;
+        list.appendChild(item);
+      });
+      if (list.firstChild) list.firstChild.open = true;
+    }
+
+    function closeTaskHistory() {
+      schedulerOpenHistory = null;
+      document.getElementById('sched-history-box').style.display = 'none';
     }
 
     // Adapters UI
@@ -1428,6 +1525,9 @@ function safeStorageGet(key, fallback) {
 
     window.openSchedulerModal = openSchedulerModal;
     window.closeSchedulerModal = closeSchedulerModal;
+    window.updateSchedulerForm = updateSchedulerForm;
+    window.createScheduledTask = createScheduledTask;
+    window.closeTaskHistory = closeTaskHistory;
     window.openAdaptersModal = openAdaptersModal;
     window.closeAdaptersModal = closeAdaptersModal;
     window.clearFeed = clearFeed;

@@ -73,7 +73,7 @@ LOCAL_ADMIN = User(user_id="local", username="local", role="admin", api_key="")
 # POST endpoints that change the whole installation: admin only when security.enforce_rbac.
 ADMIN_POST_PATHS = (
     "/api/mcp/servers", "/api/mcp/servers/delete", "/api/config", "/api/scheduler",
-    "/api/scheduler/run_now", "/api/scheduler/delete", "/api/scheduler/pattern/recurring",
+    "/api/scheduler/run_now", "/api/scheduler/delete", "/api/scheduler/toggle", "/api/scheduler/pattern/recurring",
     "/api/scheduler/pattern/onetime", "/api/scheduler/pattern/event_email_telegram",
     "/api/scheduler/event/trigger", "/api/tools/permissions", "/api/adapters/configure",
     "/api/diagnose", "/api/auth/users",
@@ -524,29 +524,62 @@ HTML_CONTENT = """<!DOCTYPE html>
         <span style="font-size: 0.8rem; cursor: pointer; color: var(--text-muted);" onclick="closeSchedulerModal()">✕</span>
       </div>
       <p style="font-size: 0.78rem; color: var(--text-muted);">
-        Schedule recurring interval tasks, one-off delayed actions, or background health audits.
+        Run an agent task, a health audit or a wiki reindex every N seconds, once at a given time, or every day at a given time.
+        Results of every run are kept: press "History" on a task.
       </p>
 
       <div style="background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 10px;">
         <b>New Scheduled Task</b>
         <div style="display: flex; gap: 10px;">
-          <input type="text" id="sched-name" class="input-field" style="padding: 8px 10px; font-size: 0.8rem;" placeholder="Task Name (e.g. Health Audit)">
-          <select id="sched-type" class="presentation-select" style="padding: 8px 10px; font-size: 0.8rem;">
+          <input type="text" id="sched-name" class="input-field" style="padding: 8px 10px; font-size: 0.8rem;" placeholder="Task name (e.g. Morning news)">
+          <select id="sched-type" class="presentation-select" style="padding: 8px 10px; font-size: 0.8rem;" onchange="updateSchedulerForm()">
+            <option value="agent_task">Agent task (your instruction)</option>
             <option value="system_diagnosis">System Diagnosis & Repair</option>
-            <option value="agent_task">Autonomous Agent Task</option>
             <option value="wiki_index">Wiki Graph Reindex</option>
           </select>
         </div>
+        <div id="sched-desc-row" style="display: flex; flex-direction: column; gap: 4px;">
+          <label for="sched-desc" style="font-size: 0.75rem; color: var(--text-muted);">Task description: the exact instruction the agent gets at each run</label>
+          <textarea id="sched-desc" class="input-field" rows="3" style="padding: 8px 10px; font-size: 0.8rem; resize: vertical;" placeholder="e.g. Summarize the three most important Agentic AI news of today in five bullet points."></textarea>
+        </div>
+        <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+          <label for="sched-kind" style="font-size: 0.75rem; color: var(--text-muted);">When:</label>
+          <select id="sched-kind" class="presentation-select" style="padding: 6px 10px; font-size: 0.8rem;" onchange="updateSchedulerForm()">
+            <option value="interval">Every N seconds</option>
+            <option value="once">Once at a time</option>
+            <option value="daily">Every day at a time</option>
+          </select>
+          <span id="sched-interval-box"><input type="number" id="sched-interval" class="input-field" min="1" style="width: 100px; padding: 6px 10px; font-size: 0.8rem;" value="3600"> <span style="font-size: 0.75rem; color: var(--text-muted);">seconds</span></span>
+          <span id="sched-once-box" style="display:none;"><input type="datetime-local" id="sched-at" class="input-field" style="padding: 6px 10px; font-size: 0.8rem;"></span>
+          <span id="sched-daily-box" style="display:none;"><input type="time" id="sched-time" class="input-field" style="padding: 6px 10px; font-size: 0.8rem;" value="08:00"></span>
+        </div>
+        <div id="sched-days-box" style="display:none; gap: 8px; font-size: 0.75rem; color: var(--text-muted); flex-wrap: wrap;">
+          Only on (none checked = every day):
+          <label><input type="checkbox" class="sched-day" value="0"> Mon</label>
+          <label><input type="checkbox" class="sched-day" value="1"> Tue</label>
+          <label><input type="checkbox" class="sched-day" value="2"> Wed</label>
+          <label><input type="checkbox" class="sched-day" value="3"> Thu</label>
+          <label><input type="checkbox" class="sched-day" value="4"> Fri</label>
+          <label><input type="checkbox" class="sched-day" value="5"> Sat</label>
+          <label><input type="checkbox" class="sched-day" value="6"> Sun</label>
+        </div>
         <div style="display: flex; gap: 10px; align-items: center;">
-          <label style="font-size: 0.75rem; color: var(--text-muted);">Interval (sec):</label>
-          <input type="number" id="sched-interval" class="input-field" style="width: 100px; padding: 6px 10px; font-size: 0.8rem;" value="60">
+          <span id="sched-error" style="font-size: 0.75rem; color: var(--accent-amber);"></span>
           <button class="action-btn primary" onclick="createScheduledTask()" style="margin-left: auto;">+ Add Task</button>
         </div>
       </div>
 
-      <div class="section-title">Active Scheduled Tasks</div>
-      <div id="scheduler-task-list" style="display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow-y: scroll;">
+      <div class="section-title">Scheduled Tasks</div>
+      <div id="scheduler-task-list" style="display: flex; flex-direction: column; gap: 8px; max-height: 240px; overflow-y: auto;">
         <!-- Injected tasks -->
+      </div>
+
+      <div id="sched-history-box" style="display:none; flex-direction: column; gap: 6px;">
+        <div class="section-title" style="display:flex; justify-content: space-between;">
+          <span id="sched-history-title">Run history</span>
+          <span style="cursor:pointer; color: var(--text-muted);" onclick="closeTaskHistory()">✕</span>
+        </div>
+        <div id="sched-history-list" style="display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow-y: auto;"></div>
       </div>
 
       <div class="modal-actions">
@@ -645,7 +678,7 @@ HTML_CONTENT = """<!DOCTYPE html>
     </div>
   </div>
 
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>
 """
@@ -967,9 +1000,22 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps({"users": users}).encode("utf-8"))
+        elif self.path.startswith("/api/scheduler/history"):
+            from urllib.parse import urlparse, parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            try:
+                limit = int((q.get("limit") or ["50"])[0])
+            except ValueError:
+                limit = 50
+            runs = scheduler.history((q.get("task_id") or [None])[0], limit=limit)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"history": runs}, default=str).encode("utf-8"))
         elif self.path.startswith("/api/scheduler"):
             tasks = scheduler.list_tasks()
-            history = scheduler.execution_history
+            # newest first, result shortened; full text via /api/scheduler/history
+            history = [dict(r, result=(r.get("result") or "")[:500] or None) for r in scheduler.history(limit=50)]
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -1200,20 +1246,32 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
                 name = data.get("name", "Scheduled Task")
                 action_type = data.get("action_type", "system_diagnosis")
                 trigger_type = data.get("trigger_type", "interval")
-                interval_seconds = float(data.get("interval_seconds", 60.0))
-                payload = data.get("payload", {})
+                interval_seconds = float(data.get("interval_seconds") or 60.0)
+                payload = data.get("payload") or {}
                 task = scheduler.add_task(
                     task_id=task_id,
                     name=name,
                     action_type=action_type,
                     action_payload=payload,
                     trigger_type=trigger_type,
-                    interval_seconds=interval_seconds
+                    interval_seconds=interval_seconds,
+                    delay_seconds=float(data.get("delay_seconds") or 0.0),
+                    execute_at=data.get("execute_at"),
+                    event_name=data.get("event_name"),
+                    description=data.get("description") or "",
+                    at=data.get("at"),
+                    time_of_day=data.get("time_of_day") or "",
+                    weekdays=data.get("weekdays"),
                 )
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(json.dumps({"status": "ok", "task": task.to_dict()}).encode("utf-8"))
+            except ValueError as e:  # invalid schedule or missing description
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
             except Exception as e:
                 self.send_response(500)
                 self.send_header("Content-Type", "application/json")
@@ -1226,13 +1284,41 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
             try:
                 data = json.loads(body) if body else {}
                 task_id = data.get("task_id")
-                record = scheduler.run_task_now(task_id)
+                if data.get("background"):
+                    if task_id not in scheduler.tasks:
+                        raise KeyError(f"Task {task_id} not found")
+                    # Agent tasks take minutes on local models: run in the background,
+                    # the result appears in /api/scheduler/history.
+                    threading.Thread(target=scheduler.run_task_now, args=(task_id,), daemon=True).start()
+                    payload_out = {"status": "started", "task_id": task_id}
+                else:
+                    payload_out = {"status": "ok", "result": scheduler.run_task_now(task_id)}
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                self.wfile.write(json.dumps({"status": "ok", "result": record}).encode("utf-8"))
+                self.wfile.write(json.dumps(payload_out, default=str).encode("utf-8"))
             except Exception as e:
                 self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+
+        elif self.path == "/api/scheduler/toggle":
+            length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(length).decode("utf-8")
+            try:
+                data = json.loads(body) if body else {}
+                task_id = data.get("task_id")
+                if task_id not in scheduler.tasks:
+                    raise KeyError(f"Task {task_id} not found")
+                enabled = data.get("enabled")
+                state = scheduler.toggle_task(task_id, None if enabled is None else bool(enabled))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"status": "ok", "enabled": state}).encode("utf-8"))
+            except Exception as e:
+                self.send_response(404 if isinstance(e, KeyError) else 500)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
