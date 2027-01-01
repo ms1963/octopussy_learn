@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.1] - 2027-01-01
+
+Documentation release; no code changes.
+
+### Documentation
+- `SETUP_GUIDE.md`: step-by-step setup with a configuration file for two setups, Ollama with `muse-glimmer-1.5` and OpenRouter with `openai/gpt-6-luna-pro` and Jev; Windows PowerShell commands, token limits and new troubleshooting rows.
+
 ## [2.2.0] - 2027-01-01
 
 All shipped sample configurations work again; retired model ids are gone from code and samples.
@@ -110,7 +117,9 @@ First public release of the Octopussy Agentic AI Platform on GitHub
 - Repository files: MIT `LICENSE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`,
   `.gitignore`, `.editorconfig`, issue and pull request templates.
 
-[Unreleased]: https://github.com/ms1963/octopussy_learn/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/ms1963/octopussy_learn/compare/v2.2.1...HEAD
+[2.2.1]: https://github.com/ms1963/octopussy_learn/compare/v2.2.0...v2.2.1
+[2.2.0]: https://github.com/ms1963/octopussy_learn/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/ms1963/octopussy_learn/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/ms1963/octopussy_learn/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/ms1963/octopussy_learn/releases/tag/v1.0.0

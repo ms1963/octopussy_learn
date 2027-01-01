@@ -22,37 +22,117 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-### Option A: local model with Ollama
+Run all later commands in this folder with the virtual environment active.
+
+On Windows PowerShell, replace the Linux and macOS commands of this guide as follows:
+
+| Linux and macOS | Windows PowerShell |
+|---|---|
+| `python3` | `python` |
+| `source .venv/bin/activate` | `.venv\Scripts\activate` |
+| `cp` | `copy` |
+| `export NAME="value"` | `$env:NAME="value"` |
+
+If your system has no `python3` command, also change `python3` to `python` in the `command` list under `mcp` in your configuration file.
+
+Then choose **either** Option A **or** Option B. Both start from a sample file that you copy and edit:
+
+| | Option A: local | Option B: cloud |
+|---|---|---|
+| Runs with | Ollama | OpenRouter |
+| Model | `muse-glimmer-1.5` | `openai/gpt-6-luna-pro` |
+| Jev routing hints | Off | On |
+| You need | 24 GB graphics card or 32 GB Mac | OpenRouter API key |
+| Download | About 19 GB | None |
+| Your config file | `my-ollama.json` | `my-openrouter.json` |
+
+### Option A: local model with Ollama and muse-glimmer-1.5
+
+Install the current version of Ollama from https://ollama.com/download and start it. Then download the model and copy the Ollama sample file:
 
 ```bash
-# Install from https://ollama.com/download, then:
-ollama pull qwen2.5:3b
-curl http://localhost:11434/api/tags      # the model must be listed
-export OCTO_LLM_PROVIDER=ollama
-export OCTO_LLM_MODEL=qwen2.5:3b
+ollama pull muse-glimmer-1.5
+ollama list                          # the model must be listed
+cp octopussy_ollama_nojev.json my-ollama.json
 ```
 
-`qwen2.5:3b` runs on a CPU and calls tools, but a task can take minutes there and the answers are often weak. Prefer a larger model if your hardware allows it. Ollama uses Apple Metal or an NVIDIA GPU on its own when run natively.
+In `my-ollama.json`, change `model`. The `llm` block then looks like this; leave the rest of the file as it is:
 
-### Option B: cloud model
+```json
+"llm": {
+  "provider": "ollama",
+  "model": "muse-glimmer-1.5",
+  "base_url": "http://localhost:11434",
+  "fallback_provider": null,
+  "temperature": 0.7,
+  "max_tokens": 2048
+}
+```
+
+Optional, in the same terminal before you start Octopussy:
 
 ```bash
-export OPENROUTER_API_KEY="sk-or-..."
-export OCTO_LLM_PROVIDER=openrouter
-export OCTO_LLM_MODEL=openai/gpt-5.4-mini
+export OLLAMA_TIMEOUT=600     # seconds to wait for an answer (default 180)
+export OLLAMA_NUM_CTX=32768   # context window in tokens (default 16384); needs more memory
 ```
 
-On Windows PowerShell use `$env:NAME="value"` instead of `export`.
+On a machine without enough memory, use a smaller model, for example `llama3.1:8b` (the model of the sample file) or `qwen2.5:3b`. They run on a CPU and call tools, but a task can take minutes there and the answers are weaker. Ollama uses Apple Metal or an NVIDIA GPU on its own when run natively.
+
+### Option B: OpenRouter with GPT-6-Luna-Pro and Jev
+
+Create a key at https://openrouter.ai/keys. The model and Jev both use this key. Set it in the terminal, not in the configuration file, and copy the OpenRouter sample file with Jev:
+
+```bash
+export OPENROUTER_API_KEY="your-key"
+cp octopussy_openrouter_jev.json my-openrouter.json
+```
+
+The key is set only in this terminal; set it again in a new one.
+
+In `my-openrouter.json`, change `model` and `fallback_provider` in the `llm` block. With no fallback provider, the other `fallback_*` lines have no effect and can stay. The `jev` block is already correct:
+
+```json
+"llm": {
+  "provider": "openrouter",
+  "model": "openai/gpt-6-luna-pro",
+  "base_url": "https://openrouter.ai/api/v1",
+  "api_key": "${OPENROUTER_API_KEY}",
+  "fallback_provider": null,
+  "fallback_model": "llama3.1:8b",
+  "fallback_base_url": "http://localhost:11434",
+  "temperature": 0.7,
+  "max_tokens": 2048
+},
+"jev": {
+  "enabled": true,
+  "model": "typesafe/jev-1.16",
+  "api_key_env": "OPENROUTER_API_KEY",
+  "timeout": 10.0
+}
+```
+
+To switch to a local model when OpenRouter fails, install Ollama and the model as in Option A and set `"fallback_provider": "ollama"` and `"fallback_model": "muse-glimmer-1.5"`.
+
+Cost: on 1 January 2027, OpenRouter listed GPT-6-Luna-Pro at $0.10 per million input tokens and $0.50 per million output tokens. Jev is billed separately.
 
 ### Check and start
 
+The examples use `my-openrouter.json`; for Option A use `my-ollama.json`:
+
 ```bash
-python3 -m octopussy.cli doctor
-python3 -m octopussy.cli run "What is 17 * 23? Use the calculator."
-python3 -m octopussy.cli ui --host 127.0.0.1
+python3 -m octopussy.cli -c my-openrouter.json doctor
+python3 -m octopussy.cli -c my-openrouter.json run "Use the calculator: 17*23"
+python3 -m octopussy.cli -c my-openrouter.json ui --host 127.0.0.1
 ```
 
-Open **`http://localhost:8080`** and sign in with the admin key from `data/auth/admin_key.txt` (written on the first start) or the value of `OCTOPUSSY_ADMIN_KEY`. More users: `python3 -m octopussy.cli users add <name> [--role admin]`.
+- `doctor` should show a line starting with `[PASS] LLM Provider`.
+- `run` should answer `391`. With Jev on, the output also contains a line with `Jev routing hint`.
+- The environment variables `OCTO_LLM_PROVIDER` and `OCTO_LLM_MODEL` override the file. If you set them earlier, remove them: `unset OCTO_LLM_PROVIDER OCTO_LLM_MODEL` (PowerShell: `Remove-Item Env:OCTO_LLM_PROVIDER, Env:OCTO_LLM_MODEL`).
+- Without `-c`, Octopussy reads `octopussy.json` (or the file named in `OCTOPUSSY_CONFIG`).
+
+Open **`http://localhost:8080`** and sign in with the admin key from `data/auth/admin_key.txt` (written on the first start; keep it private) or the value of `OCTOPUSSY_ADMIN_KEY`. More users: `python3 -m octopussy.cli users add <name> [--role admin]`.
+
+The sample files allow 100,000 tokens per user and 500,000 tokens in total per month. Change `per_user_token_budget` and `global_token_budget` in the `security` block if you need more.
 
 To answer Telegram, e-mail or inbound webhooks without the console, run `python3 -m octopussy.cli serve` (see section 9 of the configuration guide).
 
@@ -145,7 +225,9 @@ The voice button uses the speech functions of your browser (Web Speech API). It 
 |---|---|
 | Exit code 2 / HTTP 503 "No usable LLM provider" | Set the API key or provider variables; run `doctor`. |
 | `OFFLINE` with Ollama | Check `curl http://localhost:11434/api/tags` and that the model name matches exactly. |
-| Timeouts with a local model | Raise `OCTO_LLM_TIMEOUT` (seconds; default for Ollama: 180) or use a smaller model. |
+| Timeouts with a local model | Raise `OLLAMA_TIMEOUT` or `OCTO_LLM_TIMEOUT` (seconds; default for Ollama: 180) or use a smaller model. |
+| Ollama log shows the model process `killed` | Not enough memory: lower `OLLAMA_NUM_CTX` or use a smaller model. |
+| `401 Unauthorized` from OpenRouter | Set `OPENROUTER_API_KEY` in the terminal that runs Octopussy. |
 | MCP warning at start | Start that server, or remove it from `octopussy.json`. Only MCP revision 2026-07-28 works. |
 | `web_search` error | DuckDuckGo is unreachable or blocks you; set `OCTO_SEARXNG_URL`. |
 | Speech tool error | Install `espeak-ng` (output) and `faster-whisper` or `whisper` (input). |
