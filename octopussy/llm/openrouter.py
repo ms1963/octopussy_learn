@@ -9,7 +9,7 @@ from octopussy.llm.base import BaseLLMProvider, Message, LLMResponse
 
 class OpenRouterProvider(BaseLLMProvider):
     """Real OpenRouter client connecting to OpenRouter API (OpenAI-compatible)."""
-    def __init__(self, api_key: str, model: str = "anthropic/claude-3.5-sonnet", base_url: str = "https://openrouter.ai/api/v1", timeout: Optional[int] = None):
+    def __init__(self, api_key: str, model: str = "openai/gpt-5.4-mini", base_url: str = "https://openrouter.ai/api/v1", timeout: Optional[int] = None):
         import os
         resolved_timeout = timeout or float(os.getenv("OPENROUTER_TIMEOUT", os.getenv("OCTO_LLM_TIMEOUT", "60")))
         self.timeout = resolved_timeout

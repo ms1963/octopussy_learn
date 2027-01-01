@@ -67,7 +67,7 @@
     "session_hours": 12,
     "enforce_rbac": true,
     "user_max_risk": "moderate",
-    "per_user_token_budget": 25000,
+    "per_user_token_budget": 100000,
     "global_token_budget": 500000,
     "budget_period": "monthly",
     "redact_pii": true,

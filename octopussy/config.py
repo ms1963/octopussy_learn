@@ -9,10 +9,22 @@ from octopussy.utils import yaml
 logger = logging.getLogger("octopussy.config")
 
 
+def _default_model(provider: str) -> str:
+    """Current default model of a provider (used when the configuration names none)."""
+    try:
+        from octopussy.llm.configurator import SUPPORTED_PROVIDERS
+        profile = SUPPORTED_PROVIDERS.get(provider)
+        if profile:
+            return profile.default_model
+    except Exception:
+        pass
+    return "openai/gpt-5.4-mini"
+
+
 @dataclass
 class LLMConfig:
     provider: str = "openrouter"
-    model: str = "gpt-4o-mini"
+    model: str = "openai/gpt-5.4-mini"
     base_url: Optional[str] = "https://openrouter.ai/api/v1"
     api_key: Optional[str] = None
     fallback_provider: Optional[str] = "ollama"
@@ -308,7 +320,7 @@ class OctopussyConfig:
             base_url = file_base_url
         base_url = os.getenv("OCTO_LLM_BASE_URL", base_url)
 
-        model = os.getenv("OCTO_LLM_MODEL", llm_data.get("model", "gpt-4o-mini"))
+        model = os.getenv("OCTO_LLM_MODEL", llm_data.get("model")) or _default_model(provider)
         # A provider-specific key (e.g. OPENROUTER_API_KEY) must never be sent to another vendor.
         api_key = os.getenv("OCTO_LLM_API_KEY", llm_data.get("api_key"))
         if provider == "openrouter" and os.getenv("OPENROUTER_API_KEY"):

@@ -126,6 +126,8 @@ Keys that Octopussy does not read, keys without effect and literal secrets are l
 | `generic_openai` | optional | `base_url` required (vLLM, LocalAI, other OpenAI-compatible servers) |
 | `generic_anthropic` | key required | `base_url` required |
 
+Without `llm.model` the provider's default model is used (shown by `configure-llm --list-providers`).
+
 Ollama is called with a context window of 16384 tokens (`OLLAMA_NUM_CTX` changes it), because Ollama cuts longer prompts without an error.
 
 Examples for provider pairs are in `examples/llm_configs/`. You can also generate a file:

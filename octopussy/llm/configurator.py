@@ -44,13 +44,13 @@ SUPPORTED_PROVIDERS: Dict[str, LLMProviderProfile] = {
         display_name="OpenRouter",
         category="cloud",
         default_base_url="https://openrouter.ai/api/v1",
-        default_model="anthropic/claude-3.5-sonnet",
+        default_model="openai/gpt-5.4-mini",
         suggested_models=[
-            "anthropic/claude-3.5-sonnet",
-            "openai/gpt-4o-mini",
-            "meta-llama/llama-3.3-70b-instruct",
-            "google/gemini-2.0-flash-exp:free",
-            "deepseek/deepseek-chat"
+            "openai/gpt-5.4-mini",
+            "anthropic/claude-sonnet-5.6",
+            "openai/gpt-6.2-sol",
+            "google/gemini-3.8-flash",
+            "deepseek/deepseek-v4.1-flash-1214"
         ],
         env_key_var="OPENROUTER_API_KEY",
         requires_api_key=True,
@@ -129,28 +129,28 @@ SUPPORTED_PROVIDERS: Dict[str, LLMProviderProfile] = {
         display_name="OpenAI",
         category="cloud",
         default_base_url="https://api.openai.com/v1",
-        default_model="gpt-4o",
+        default_model="gpt-6-luna",
         suggested_models=[
-            "gpt-4o",
-            "gpt-4o-mini",
-            "o1",
-            "o3-mini"
+            "gpt-6-luna",
+            "gpt-6.2-sol",
+            "gpt-6.1-terra",
+            "gpt-6.3-astra"
         ],
         env_key_var="OPENAI_API_KEY",
         requires_api_key=True,
         api_family="openai",
-        description="Official OpenAI API for GPT-4o, GPT-4o-mini, and O-series reasoning models."
+        description="Official OpenAI API (GPT-6 family)."
     ),
     "anthropic": LLMProviderProfile(
         id="anthropic",
         display_name="Anthropic",
         category="cloud",
         default_base_url="https://api.anthropic.com/v1",
-        default_model="claude-3-5-sonnet-20241022",
+        default_model="claude-sonnet-5-6",
         suggested_models=[
-            "claude-3-5-sonnet-20241022",
-            "claude-3-5-haiku-20241022",
-            "claude-3-opus-20240229"
+            "claude-sonnet-5-6",
+            "claude-haiku-5-5",
+            "claude-opus-5-6"
         ],
         env_key_var="ANTHROPIC_API_KEY",
         requires_api_key=True,
@@ -162,10 +162,10 @@ SUPPORTED_PROVIDERS: Dict[str, LLMProviderProfile] = {
         display_name="Generic Anthropic (Custom URL)",
         category="generic",
         default_base_url="https://my-anthropic-proxy.corp.internal/v1",
-        default_model="claude-3-5-sonnet",
+        default_model="claude-sonnet-5-6",
         suggested_models=[
-            "claude-3-5-sonnet",
-            "claude-3-5-haiku",
+            "claude-sonnet-5-6",
+            "claude-haiku-5-5",
             "custom-anthropic-model"
         ],
         env_key_var="ANTHROPIC_API_KEY",
@@ -194,12 +194,10 @@ SUPPORTED_PROVIDERS: Dict[str, LLMProviderProfile] = {
         display_name="Groq (LPU)",
         category="cloud",
         default_base_url="https://api.groq.com/openai/v1",
-        default_model="llama-3.3-70b-versatile",
+        default_model="openai/gpt-oss-120b",
         suggested_models=[
-            "llama-3.3-70b-versatile",
-            "llama-3.1-8b-instant",
-            "mixtral-8x7b-32768",
-            "deepseek-r1-distill-llama-70b"
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b"
         ],
         env_key_var="GROQ_API_KEY",
         requires_api_key=True,
@@ -211,11 +209,11 @@ SUPPORTED_PROVIDERS: Dict[str, LLMProviderProfile] = {
         display_name="Google Gemini",
         category="cloud",
         default_base_url="https://generativelanguage.googleapis.com/v1beta/openai",
-        default_model="gemini-1.5-flash",
+        default_model="gemini-3.8-flash",
         suggested_models=[
-            "gemini-1.5-flash",
-            "gemini-1.5-pro",
-            "gemini-2.0-flash-exp"
+            "gemini-3.8-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-pro-preview"
         ],
         env_key_var="GEMINI_API_KEY",
         requires_api_key=True,
@@ -227,11 +225,9 @@ SUPPORTED_PROVIDERS: Dict[str, LLMProviderProfile] = {
         display_name="Microsoft Azure OpenAI",
         category="enterprise",
         default_base_url="https://YOUR-RESOURCE.openai.azure.com/openai/deployments/YOUR-DEPLOYMENT",
-        default_model="gpt-4o",
+        default_model="YOUR-DEPLOYMENT",
         suggested_models=[
-            "gpt-4o",
-            "gpt-4o-mini",
-            "gpt-35-turbo"
+            "YOUR-DEPLOYMENT"
         ],
         env_key_var="AZURE_OPENAI_API_KEY",
         requires_api_key=True,

@@ -192,7 +192,7 @@ class AnthropicCompatibleProvider(BaseLLMProvider):
     def __init__(
         self,
         provider_name: str = "anthropic",
-        model: str = "claude-3-5-sonnet-20241022",
+        model: str = "claude-sonnet-5-6",
         base_url: str = "https://api.anthropic.com/v1",
         api_key: Optional[str] = None,
         anthropic_version: str = "2023-06-01",

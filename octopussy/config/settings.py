@@ -11,10 +11,10 @@ except ImportError:
 @dataclass
 class LLMConfig:
     provider: str = "openrouter"
-    model: str = "anthropic/claude-3.5-sonnet"
+    model: str = "openai/gpt-5.4-mini"
     api_key: Optional[str] = None
     base_url: Optional[str] = None
-    fallback_models: List[str] = field(default_factory=lambda: ["ollama/llama3", "openrouter/mistralai/mixtral-8x7b"])
+    fallback_models: List[str] = field(default_factory=lambda: ["ollama/llama3.1:8b", "openrouter/anthropic/claude-sonnet-5.6"])
     max_tokens: int = 4096
     temperature: float = 0.7
 

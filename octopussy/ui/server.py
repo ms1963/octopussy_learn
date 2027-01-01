@@ -452,7 +452,7 @@ HTML_CONTENT = """<!DOCTYPE html>
 
         <div class="modal-field">
           <label>Model Identifier</label>
-          <input type="text" id="modal-model" placeholder="e.g. openai/gpt-4o-mini, anthropic/claude-3.5-sonnet">
+          <input type="text" id="modal-model" placeholder="e.g. openai/gpt-5.4-mini, anthropic/claude-sonnet-5.6">
         </div>
 
         <div class="modal-field" id="modal-api-key-field">

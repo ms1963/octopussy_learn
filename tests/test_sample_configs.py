@@ -50,6 +50,31 @@ class SampleConfigTest(unittest.TestCase):
             os.chdir(old)
 
 
+class CurrentModelIdsTest(unittest.TestCase):
+    RETIRED = ("gpt-4o", "gpt-35-turbo", "claude-3", "llama-3.3-70b", "gemini-1.5", "gemini-2.0", "mixtral-8x7b")
+
+    def test_no_retired_model_ids_in_code_defaults_or_samples(self):
+        files = [os.path.join(ROOT, "octopussy", p) for p in
+                 ("config.py", "config/settings.py", "llm/configurator.py", "llm/openrouter.py",
+                  "llm/universal.py", "ui/server.py", "ui/static/app.js")] + SAMPLES
+        for path in files:
+            text = open(path, encoding="utf-8").read()
+            for old in self.RETIRED:
+                self.assertNotIn(old, text, f"{old} in {path}")
+
+    def test_missing_model_uses_the_providers_default(self):
+        import tempfile
+        from octopussy.llm.configurator import SUPPORTED_PROVIDERS
+        for provider in ("openai", "anthropic", "ollama", "openrouter"):
+            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+                json.dump({"llm": {"provider": provider}}, f)
+            try:
+                self.assertEqual(OctopussyConfig.load(f.name).llm.model,
+                                 SUPPORTED_PROVIDERS[provider].default_model)
+            finally:
+                os.unlink(f.name)
+
+
 class OllamaOptionsTest(unittest.TestCase):
     def test_context_window_and_max_tokens_are_sent(self):
         options = OllamaProvider(model="m")._options(temperature=0.1, max_tokens=9)

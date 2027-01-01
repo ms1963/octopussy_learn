@@ -368,19 +368,19 @@ function safeStorageGet(key, fallback) {
     });
 
     const LLM_PRESETS = {
-      'openrouter': { key: true, url: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini' },
+      'openrouter': { key: true, url: 'https://openrouter.ai/api/v1', model: 'openai/gpt-5.4-mini' },
       'ollama': { key: false, url: 'http://localhost:11434', model: 'gemma4:12b' },
       'lmstudio': { key: false, url: 'http://localhost:1234/v1', model: 'local-model' },
       'llamacpp': { key: false, url: 'http://localhost:8080/v1', model: 'default' },
       'mlx': { key: false, url: 'http://localhost:8080/v1', model: 'mlx-community/Llama-3.2-3B-Instruct-4bit' },
-      'openai': { key: true, url: 'https://api.openai.com/v1', model: 'gpt-4o' },
-      'anthropic': { key: true, url: 'https://api.anthropic.com/v1', model: 'claude-3-5-sonnet-20241022' },
-      'generic_anthropic': { key: true, url: 'https://my-anthropic-proxy.corp.internal/v1', model: 'claude-3-5-sonnet' },
+      'openai': { key: true, url: 'https://api.openai.com/v1', model: 'gpt-6-luna' },
+      'anthropic': { key: true, url: 'https://api.anthropic.com/v1', model: 'claude-sonnet-5-6' },
+      'generic_anthropic': { key: true, url: 'https://my-anthropic-proxy.corp.internal/v1', model: 'claude-sonnet-5-6' },
       'generic_openai': { key: false, url: 'https://my-custom-llm.corp.internal/v1', model: 'custom-model' },
-      'groq': { key: true, url: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
-      'gemini': { key: true, url: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-1.5-flash' },
-      'azure': { key: true, url: 'https://YOUR-RESOURCE.openai.azure.com/openai/deployments/YOUR-DEPLOYMENT', model: 'gpt-4o' },
-      'aws': { key: true, url: 'https://bedrock-runtime.us-east-1.amazonaws.com/model', model: 'anthropic.claude-3-5-sonnet-20241022-v2:0' }
+      'groq': { key: true, url: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-120b' },
+      'gemini': { key: true, url: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3.8-flash' },
+      'azure': { key: true, url: 'https://YOUR-RESOURCE.openai.azure.com/openai/deployments/YOUR-DEPLOYMENT', model: 'YOUR-DEPLOYMENT' },
+      'aws': { key: true, url: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1', model: 'openai.gpt-oss-120b-1:0' }
     };
 
     function openLlmModal() {
@@ -396,12 +396,12 @@ function safeStorageGet(key, fallback) {
 
       if (sess && sess.is_custom_llm) {
         if (provSelect) provSelect.value = sess.llm_provider || 'openrouter';
-        if (modelInput) modelInput.value = sess.llm_model || 'openai/gpt-4o-mini';
+        if (modelInput) modelInput.value = sess.llm_model || 'openai/gpt-5.4-mini';
         if (fallbackProvSelect) fallbackProvSelect.value = sess.fallback_provider || 'ollama';
         if (fallbackModelInput) fallbackModelInput.value = sess.fallback_model || 'gemma4:12b';
       } else {
         if (provSelect) provSelect.value = 'openrouter';
-        if (modelInput && !modelInput.value) modelInput.value = 'openai/gpt-4o-mini';
+        if (modelInput && !modelInput.value) modelInput.value = 'openai/gpt-5.4-mini';
         if (fallbackProvSelect) fallbackProvSelect.value = 'ollama';
         if (fallbackModelInput && !fallbackModelInput.value) fallbackModelInput.value = 'gemma4:12b';
       }
@@ -448,7 +448,7 @@ function safeStorageGet(key, fallback) {
     async function saveSessionLlm() {
       const scope = (document.getElementById('modal-llm-scope') ? document.getElementById('modal-llm-scope').value : 'session');
       const provider = document.getElementById('modal-provider').value;
-      const model = document.getElementById('modal-model').value.trim() || 'openai/gpt-4o-mini';
+      const model = document.getElementById('modal-model').value.trim() || 'openai/gpt-5.4-mini';
       const apiKey = document.getElementById('modal-api-key').value.trim();
       const baseUrl = document.getElementById('modal-base-url').value.trim();
 
