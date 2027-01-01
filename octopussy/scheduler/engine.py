@@ -3,7 +3,7 @@ Production Task Scheduler for Octopussy.
 Supports:
 - One-off delayed or exact-timestamp execution
 - Periodic interval-based execution
-- Cron-like or simulated periodic scheduling
+- Periodic scheduling driven by a real background thread
 - Execution logging, error tracking, and run statistics
 - Dynamic task registration, deletion, and manual triggering via API
 """
@@ -82,19 +82,15 @@ class TaskScheduler:
 
         def _agent_handler(payload):
             task_instruction = payload.get("task", "Perform background health audit")
-            from octopussy.llm.factory import create_llm_provider
-            from octopussy.llm.base import Message
-            llm = create_llm_provider()
-            res = llm.generate([
-                Message(role="system", content="You are Octopussy background autonomous worker."),
-                Message(role="user", content=task_instruction)
-            ])
-            return res.content
+            from octopussy.runtime import run_agent_task
+            return run_agent_task(task_instruction,
+                                  instructions="You are Octopussy, running as a background worker.")
 
         def _wiki_handler(payload):
             from octopussy.memory.wiki import KarpathyLLMWiki
-            wiki = KarpathyLLMWiki()
-            return wiki.read_page("INDEX") or "Wiki index validated"
+            wiki = KarpathyLLMWiki(payload.get("wiki_dir", "data/wiki"))
+            titles = wiki.reindex()
+            return f"Wiki index rebuilt: {len(titles)} pages"
 
         self.register_handler("system_diagnosis", _diag_handler)
         self.register_handler("agent_task", _agent_handler)
@@ -171,10 +167,9 @@ class TaskScheduler:
         error = None
         task.last_status = "running"
         try:
-            if handler:
-                result = handler(task.action_payload)
-            else:
-                result = f"No handler registered for action type '{task.action_type}'"
+            if not handler:
+                raise LookupError(f"No handler registered for action type '{task.action_type}'")
+            result = handler(task.action_payload)
             task.last_status = "success"
             task.last_error = None
         except Exception as e:

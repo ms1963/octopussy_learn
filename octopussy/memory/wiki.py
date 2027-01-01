@@ -45,7 +45,18 @@ class KarpathyLLMWiki:
             existing = f.read()
             link = f"[[{title}]]"
             if link not in existing:
-                f.write(f"- {link} - Synthesized Knowledge Page\n")
+                f.write(f"- {link}\n")
+
+    def reindex(self) -> List[str]:
+        """Rebuild INDEX.md from the pages that really exist on disk; returns their titles."""
+        titles = sorted(f[:-3].replace("_", " ") for f in os.listdir(self.root_dir)
+                        if f.endswith(".md") and f != "INDEX.md")
+        lines = ["# LLM Wiki Knowledge Index", ""] + [f"- [[{t}]]" for t in titles]
+        tmp = self.index_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        os.replace(tmp, self.index_file)
+        return titles
 
     def search(self, query: str) -> List[Dict[str, str]]:
         q = query.lower()

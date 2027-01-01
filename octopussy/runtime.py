@@ -6,7 +6,7 @@ Assembles a guarded agent runtime from the configuration.
     skills    = Agent Skills from skills_dirs (+ bundled skills of the repo)
     learner   = self-learning into data/skills (quarantine unless auto_approve)
 
-Used by the CLI commands ``agent``, ``team``, ``skills`` and ``tools``.
+Used by the CLI commands ``run``, ``agent``, ``team``, ``skills`` and ``tools``, the web UI and the scheduler.
 """
 
 import logging
@@ -110,5 +110,28 @@ def build_runtime(cfg: OctopussyConfig, llm=None, approver: Optional[Callable] =
     return Runtime(registry, harness, skills, learner, errors, clients)
 
 
-__all__ = ["Runtime", "build_runtime", "build_harness", "build_skill_library", "console_approver",
+def run_agent_task(task: str, cfg: Optional[OctopussyConfig] = None, llm=None, instructions: str = "",
+                   max_iterations: int = 8) -> str:
+    """
+    Run one task with the guarded ReACT agent: real LLM, built-in/polyglot/MCP tools, skills.
+    Used by background work (scheduler). No approver: dangerous tools are refused, because
+    nobody can confirm them. Raises LLMNotConfiguredError when no LLM is configured.
+    """
+    from octopussy.agents.react import ReACTAgent
+    from octopussy.config import get_config
+    from octopussy.llm.factory import create_llm_provider
+    cfg = cfg or get_config()
+    llm = llm or create_llm_provider(cfg)
+    rt = build_runtime(cfg, llm=llm, approver=None, learning=False)
+    try:
+        for err in rt.errors:
+            logger.warning(err)
+        agent = ReACTAgent("Octopussy", llm, rt.registry, harness=rt.harness, skills=rt.skills,
+                           instructions=instructions, max_iterations=max_iterations)
+        return agent.run(task)
+    finally:
+        rt.close()
+
+
+__all__ = ["Runtime", "build_runtime", "run_agent_task", "build_harness", "build_skill_library", "console_approver",
            "BUNDLED_SKILLS", "LEARNED_SKILLS"]

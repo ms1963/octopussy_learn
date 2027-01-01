@@ -1,4 +1,3 @@
-from octopussy.llm.local_sim import LocalSynthesisLLMProvider
 """
 Octopussy Cybernetic Glassmorphism Web Interface & Control Plane.
 
@@ -15,7 +14,7 @@ Provides:
 - Hands-Free Continuous Voice Assistant (STT with VAD silence auto-dispatch & TTS auto-resume)
 - Real-time Multi-Agent Execution & Reasoning trace
 - Live LLM Provider & Model Connection Status (Online / Offline / Auth)
-- Dynamic Jev System-1 Reflex bypass or deep ReACT Agent generation
+- Every task runs through the guarded ReACT agent (harness, tools, MCP, skills); Jev only adds a routing hint
 - Full REST endpoints
 """
 
@@ -23,6 +22,7 @@ import os
 import json
 import time
 import logging
+import threading
 try:
     from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 except ImportError:
@@ -30,11 +30,10 @@ except ImportError:
 from typing import Dict, Any, List
 
 from octopussy.config import get_config, set_config, OctopussyConfig
-from octopussy.jev.client import JevSystem1Proxy, JevConfig as JevEngineConfig
-from octopussy.tools.builtin import create_default_registry
+from octopussy.jev.client import JevSystem1Proxy, JevUnavailableError
 from octopussy.agents.react import ReACTAgent
 from octopussy.doctor.self_diagnosis import SelfDiagnosisEngine
-from octopussy.llm.factory import create_llm_provider, check_provider_status
+from octopussy.llm.factory import check_provider_status, LLMNotConfiguredError
 from octopussy.llm.base import Message
 from octopussy.llm.attachment import Attachment
 from octopussy.memory.session import SessionManager, Session
@@ -49,6 +48,71 @@ scheduler = TaskScheduler.get_instance()
 scheduler.start()
 gateway = ChannelGateway.get_instance()
 DISABLED_TOOLS = set()
+
+# ---------------------------------------------------------------------------
+# Shared agent runtime: built-in + polyglot tools, MCP servers, skills, harness.
+# Built once on first use; MCP servers added in the UI are connected into it.
+# ---------------------------------------------------------------------------
+_RUNTIME = None
+_RUNTIME_LOCK = threading.RLock()
+MCP_STATUS: Dict[str, Dict[str, Any]] = {}
+
+
+def _connect_mcp_server(rt, srv) -> Dict[str, Any]:
+    """Connect one MCP server for real (initialize + tools/list) and import its tools."""
+    from octopussy.mcp.client import client_from_config
+    client = client_from_config(srv)
+    try:
+        client.discover()
+        names = client.register_remote_tools(rt.registry, prefix=f"{srv.name}__")
+    except Exception:
+        try:
+            client.close()
+        except Exception:
+            pass
+        raise
+    rt.mcp_clients.append(client)
+    info = {"status": "connected", "tools": sorted(names), "error": None,
+            "server_info": getattr(client, "server_info", {}) or {}}
+    MCP_STATUS[srv.name] = info
+    return info
+
+
+def get_runtime():
+    global _RUNTIME
+    with _RUNTIME_LOCK:
+        if _RUNTIME is None:
+            from octopussy.runtime import build_runtime
+            cfg = get_config()
+            rt = build_runtime(cfg, llm=None, approver=None, connect_mcp=False, learning=False)
+            for err in rt.errors:
+                logger.warning(err)
+            if cfg.mcp.enabled:
+                for srv in cfg.mcp.servers:
+                    try:
+                        _connect_mcp_server(rt, srv)
+                    except Exception as e:
+                        MCP_STATUS[srv.name] = {"status": "error", "tools": [], "error": str(e)}
+                        logger.warning("MCP server %s: %s", srv.name, e)
+            _RUNTIME = rt
+        return _RUNTIME
+
+
+def reset_runtime() -> None:
+    """Drop the shared runtime (closes MCP connections); the next request rebuilds it."""
+    global _RUNTIME
+    with _RUNTIME_LOCK:
+        if _RUNTIME is not None:
+            _RUNTIME.close()
+        _RUNTIME = None
+        MCP_STATUS.clear()
+
+
+def _json_reply(handler, status: int, payload: Dict[str, Any]) -> None:
+    handler.send_response(status)
+    handler.send_header("Content-Type", "application/json")
+    handler.end_headers()
+    handler.wfile.write(json.dumps(payload, default=str).encode("utf-8"))
 
 HTML_CONTENT = """<!DOCTYPE html>
 <html lang="en">
@@ -527,8 +591,8 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
 
         if self.path in ("/", "/index.html"):
             cfg = get_config()
-            prov = (cfg.llm.provider or "Local Synthesis").upper()
-            mod = cfg.llm.model or "Autonomous Fallback"
+            prov = (cfg.llm.provider or "NOT CONFIGURED").upper()
+            mod = cfg.llm.model or "no model configured"
             html = HTML_CONTENT.replace("{{INITIAL_LLM_PROVIDER}}", f"Provider: {prov}")
             html = html.replace("{{INITIAL_LLM_MODEL}}", mod)
             self.send_response(200)
@@ -576,42 +640,41 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
             self.wfile.write(json.dumps({"tasks": tasks, "history": history}).encode("utf-8"))
         elif self.path.startswith("/api/mcp/servers"):
             cfg = get_config()
+            get_runtime()
             servers_info = []
-            for s in cfg.mcp.servers:
+            for srv in cfg.mcp.servers:
+                st = MCP_STATUS.get(srv.name, {"status": "disabled" if not cfg.mcp.enabled else "not_connected",
+                                                "tools": [], "error": None})
                 servers_info.append({
-                    "name": s.name,
-                    "transport": s.transport,
-                    "url": s.url,
-                    "command": s.command,
-                    "protocol_version": getattr(s, "protocol_version", "2026-07-28"),
-                    "status": "connected"
+                    "name": srv.name,
+                    "transport": srv.transport,
+                    "url": srv.url,
+                    "command": srv.command,
+                    "protocol_version": srv.protocol_version,
+                    "status": st["status"],
+                    "tools": st.get("tools", []),
+                    "error": st.get("error"),
                 })
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({
+            _json_reply(self, 200, {
                 "mcp_enabled": cfg.mcp.enabled,
-                "protocol_version": getattr(cfg.mcp, "protocol_version", "2026-07-28"),
+                "protocol_version": cfg.mcp.protocol_version,
                 "servers": servers_info,
-                "count": len(servers_info)
-            }).encode("utf-8"))
+                "count": len(servers_info),
+            })
         elif self.path.startswith("/api/tools"):
-            reg = create_default_registry()
+            reg = get_runtime().registry
             tool_data = []
             for t_name in sorted(reg.list_tools()):
                 t_obj = reg.get(t_name)
-                desc = getattr(t_obj, "description", "")
                 tool_data.append({
                     "name": t_name,
-                    "description": desc,
-                    "enabled": t_name not in DISABLED_TOOLS
+                    "description": getattr(t_obj, "description", ""),
+                    "risk": getattr(t_obj, "risk", ""),
+                    "enabled": t_name not in DISABLED_TOOLS,
                 })
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"tools": tool_data, "disabled": list(DISABLED_TOOLS)}).encode("utf-8"))
+            _json_reply(self, 200, {"tools": tool_data, "disabled": sorted(DISABLED_TOOLS)})
         elif self.path.startswith("/api/adapters"):
-            adapters = gateway.list_adapters()
+            adapters = gateway.list_adapters(probe="probe=1" in self.path)
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -719,46 +782,44 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
             try:
                 data = json.loads(body) if body else {}
                 from octopussy.config import MCPServerConfig
-                from octopussy.mcp.client import MCPClient
-                
                 cfg = get_config()
-                srv_name = data.get("name", f"mcp_{len(cfg.mcp.servers)+1}")
-                srv_transport = data.get("transport", "http_sse")
-                srv_url = data.get("url")
-                srv_cmd = data.get("command")
-                srv_proto = data.get("protocol_version", "2026-07-28")
-                srv_env = data.get("env", {})
-                srv_timeout = int(data.get("timeout", 30))
-                
+                srv_name = str(data.get("name") or f"mcp_{len(cfg.mcp.servers) + 1}").strip()
+                if any(s_.name == srv_name for s_ in cfg.mcp.servers):
+                    _json_reply(self, 409, {"error": f"MCP server '{srv_name}' already exists"})
+                    return
+                command = data.get("command")
+                if isinstance(command, str):
+                    import shlex
+                    command = shlex.split(command)
                 new_srv = MCPServerConfig(
                     name=srv_name,
-                    transport=srv_transport,
-                    command=srv_cmd,
-                    url=srv_url,
-                    protocol_version=srv_proto,
-                    env=srv_env,
-                    timeout=srv_timeout
+                    transport=data.get("transport", "http" if data.get("url") else "stdio"),
+                    command=command,
+                    url=data.get("url"),
+                    protocol_version=data.get("protocol_version", cfg.mcp.protocol_version),
+                    env=data.get("env") or {},
+                    timeout=int(data.get("timeout", 30)),
+                    auth_token_env=data.get("auth_token_env"),
                 )
-                cfg.mcp.servers.append(new_srv)
-                
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({
-                    "status": "success",
-                    "message": f"MCP 2.0 server '{srv_name}' integrated successfully.",
-                    "server": {
-                        "name": srv_name,
-                        "transport": new_srv.transport,
-                        "url": srv_url,
-                        "protocol_version": new_srv.protocol_version
-                    }
-                }).encode("utf-8"))
             except Exception as e:
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+                _json_reply(self, 400, {"error": f"Invalid MCP server definition: {e}"})
+                return
+            rt = get_runtime()
+            with _RUNTIME_LOCK:
+                try:
+                    info = _connect_mcp_server(rt, new_srv)
+                except Exception as e:
+                    logger.warning("MCP server %s could not be connected: %s", srv_name, e)
+                    _json_reply(self, 502, {"error": f"MCP server '{srv_name}' could not be connected: {e}"})
+                    return
+                cfg.mcp.servers.append(new_srv)
+            _json_reply(self, 200, {
+                "status": "success",
+                "message": f"MCP server '{srv_name}' connected, {len(info['tools'])} tools imported.",
+                "server": {"name": srv_name, "transport": new_srv.transport, "url": new_srv.url,
+                           "command": new_srv.command, "protocol_version": new_srv.protocol_version,
+                           "tools": info["tools"], "server_info": info["server_info"]},
+            })
             return
         elif self.path == "/api/config":
             length = int(self.headers.get("Content-Length", 0))
@@ -944,6 +1005,9 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
                         global_cfg.llm.fallback_model = llm_cfg["fallback_model"]
                     if "fallback_base_url" in llm_cfg:
                         global_cfg.llm.fallback_base_url = llm_cfg["fallback_base_url"]
+                    if "fallback_api_key" in llm_cfg:
+                        global_cfg.llm.fallback_api_key = llm_cfg["fallback_api_key"]
+                session_mgr.persist(sess)
 
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -965,6 +1029,7 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
                 llm_config = data.get("llm_config")
                 sess = session_mgr.get_or_create(session_id)
                 sess.llm_config = llm_config
+                session_mgr.persist(sess)
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
@@ -993,192 +1058,7 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
                 self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
 
         elif self.path == "/api/execute":
-            length = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(length).decode("utf-8")
-            try:
-                data = json.loads(body) if body else {}
-                task = data.get("task", "").strip()
-                raw_attachments = data.get("attachments", [])
-                attachment_objs = [Attachment.from_dict(a) for a in raw_attachments]
-                session_id = data.get("session_id", "default")
-                user_id = data.get("user_id", "default_user")
-
-                sess = session_mgr.get_or_create(session_id=session_id, user_id=user_id)
-                sess.last_active = time.time()
-                sess.working_memory.add_turn("user", task, attachments=[a.to_dict() for a in attachment_objs])
-
-                start = time.perf_counter()
-                cfg = get_config()
-                reg = create_default_registry()
-                llm = sess.get_llm_provider()
-
-                decision_action = "full_llm_synthesis"
-                confidence = 1.0
-                fast_path_handled = False
-                output_text = ""
-                reasoning = ""
-
-                if cfg.jev.enabled:
-                    proxy = JevSystem1Proxy(JevEngineConfig())
-                    decision = proxy.decide(task)
-                    decision_action = decision.action
-                    confidence = decision.confidence
-
-                    if decision.action == "calculation" or any(op in task for op in ["+", "-", "*", "/"]):
-                        expr = "".join(c for c in task if c in "0123456789+-*/. ()")
-                        if expr.strip():
-                            fast_path_handled = True
-                            calc_val = reg.invoke("calculator", expression=expr.strip())
-                            output_text = f"Calculated Result: {calc_val}"
-                            reasoning = f"Jev System-1 fast reflex triggered for calculation '{expr.strip()}'. Bypassed heavy LLM reasoning."
-
-                    elif decision.action == "wiki_search" or "wiki" in task.lower():
-                        fast_path_handled = True
-                        q = task.replace("wiki", "").replace("search", "").strip() or "index"
-                        output_text = reg.invoke("wiki_search", query=q)
-                        reasoning = f"Jev System-1 triggered instant wiki knowledge search for '{q}'."
-
-                    elif decision.action == "help":
-                        fast_path_handled = True
-                        output_text = (
-                            "Octopussy Enterprise Help:\n"
-                            "- Enter instructions to write essays, plan systems, or query tools.\n"
-                            "- Click left-hand cards to toggle Jev reflex or pause/resume multi-agent execution.\n"
-                            "- Use Command+L (or click LLM button) to customize the LLM for this session.\n"
-                            "- Use Scheduler & Adapters buttons to automate recurring workflows."
-                        )
-                        reasoning = "Jev System-1 triggered help directory."
-
-                stream_mode = bool(data.get("stream", False) or "text/event-stream" in self.headers.get("Accept", ""))
-
-                if not fast_path_handled:
-                    reasoning = f"Executing deep LLM reasoning via {llm.get_model_name()} [Session: {sess.title}]."
-                
-                system_prompt = (
-                    f"You are Octopussy, a sharp, professional, and capable autonomous AI agent. "
-                    f"You are interacting with user '{sess.user_id}' in session '{sess.title}'. "
-                    "Remember previous context from this session turns and maintain consistency. "
-                    "When instructed to write a text, draft an essay, analyze a topic, or solve a problem, "
-                    "provide a direct, thorough, and high-quality response. Do not output vague acknowledgments."
-                )
-                
-                messages = [Message(role="system", content=system_prompt)]
-                for turn in sess.working_memory.get_context()[:-1]:
-                    turn_atts = [Attachment.from_dict(a) for a in turn.get("attachments", [])]
-                    messages.append(Message(role=turn["role"], content=turn["content"], attachments=turn_atts))
-                messages.append(Message(role="user", content=task, attachments=attachment_objs))
-
-                if stream_mode:
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                    self.send_header("Cache-Control", "no-cache, no-transform")
-                    self.send_header("Connection", "close")
-                    self.send_header("X-Accel-Buffering", "no")
-                    self.end_headers()
-
-                    def send_sse(evt: str, payload: dict):
-                        chunk = f"event: {evt}\ndata: {json.dumps(payload)}\n\n".encode("utf-8")
-                        self.wfile.write(chunk)
-                        self.wfile.flush()
-
-                    meta = {
-                        "action": f"jev_reflex({decision_action})" if (cfg.jev.enabled and fast_path_handled) else "llm_generate",
-                        "reflex_action": decision_action,
-                        "confidence": confidence,
-                        "reasoning": reasoning,
-                        "latency_ms": round((time.perf_counter() - start) * 1000.0, 2),
-                        "llm_provider": llm.get_model_name(),
-                        "session_id": sess.session_id,
-                        "user_id": sess.user_id
-                    }
-                    send_sse("metadata", meta)
-
-                    if fast_path_handled:
-                        send_sse("token", {"token": output_text})
-                    else:
-                        full_chunks = []
-                        try:
-                            for token in llm.generate_stream(messages):
-                                full_chunks.append(token)
-                                send_sse("token", {"token": token})
-                            output_text = "".join(full_chunks)
-                        except Exception as stream_err:
-                            logger.warning(f"Active provider stream failed: {stream_err}. Falling back to LocalSynthesisLLMProvider.")
-                            fallback_llm = LocalSynthesisLLMProvider()
-                            send_sse("provider_fallback", {
-                                "original_provider": llm.get_model_name(),
-                                "fallback_provider": "LocalSynthesisLLMProvider (Mock/Offline Simulator)",
-                                "error": str(stream_err)
-                            })
-                            fallback_notice = (
-                                f"\n\n> ⚠️ **[MOCK LLM FALLBACK ACTIVE]**\n"
-                                f"> Primary provider `{llm.get_model_name()}` was unreachable: *{stream_err}*.\n"
-                                f"> Generating response via offline local mock simulator:\n\n"
-                            )
-                            send_sse("token", {"token": fallback_notice})
-                            full_chunks.append(fallback_notice)
-                            for token in fallback_llm.generate_stream(messages):
-                                full_chunks.append(token)
-                                send_sse("token", {"token": token})
-                            output_text = "".join(full_chunks)
-
-                    sess.working_memory.add_turn("assistant", output_text)
-                    total_latency = round((time.perf_counter() - start) * 1000.0, 2)
-                    send_sse("done", {
-                        "output": output_text,
-                        "latency_ms": total_latency,
-                        "session_id": sess.session_id,
-                        "llm_provider": llm.get_model_name()
-                    })
-                    self.close_connection = True
-                    return
-
-                # Non-streaming fallback for standard JSON clients
-                if not fast_path_handled:
-                    try:
-                        llm_resp = llm.generate(messages)
-                        output_text = llm_resp.content
-                    except Exception as llm_err:
-                        logger.warning(f"Active session provider {llm.get_model_name()} failed: {llm_err}. Invoking LocalSynthesisLLMProvider.")
-                        fallback_llm = LocalSynthesisLLMProvider()
-                        fb_resp = fallback_llm.generate(messages)
-                        fallback_header = (
-                            f"> ⚠️ **[MOCK LLM FALLBACK ACTIVE]**\n"
-                            f"> Primary provider `{llm.get_model_name()}` was unreachable: *{llm_err}*.\n"
-                            f"> Generating response via offline local mock simulator:\n\n"
-                        )
-                        output_text = fallback_header + fb_resp.content
-                        reasoning += f" -> Fallback to offline mock local synthesis engine."
-
-                sess.working_memory.add_turn("assistant", output_text)
-                latency = round((time.perf_counter() - start) * 1000.0, 2)
-
-                resp_payload = {
-                    "reflex_action": decision_action,
-                    "confidence": confidence,
-                    "action": f"jev_reflex({decision_action})" if (cfg.jev.enabled and fast_path_handled) else "llm_generate",
-                    "latency_ms": latency,
-                    "reasoning": reasoning,
-                    "output": output_text,
-                    "session_id": sess.session_id,
-                    "user_id": sess.user_id,
-                    "llm_provider": llm.get_model_name()
-                }
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps(resp_payload).encode("utf-8"))
-            except Exception as e:
-                logger.exception("Execution error in /api/execute")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({
-                    "error": str(e),
-                    "output": f"Backend Error: {str(e)}",
-                    "reasoning": "Exception occurred during execution",
-                    "latency_ms": 0.0
-                }).encode("utf-8"))
+            self._handle_execute()
 
         elif self.path == "/api/diagnose":
             report = SelfDiagnosisEngine.diagnose_and_repair(auto_repair=True)
@@ -1189,6 +1069,140 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
         else:
             self.send_response(404)
             self.end_headers()
+
+    # ------------------------------------------------------------------
+    def _handle_execute(self):
+        """
+        Run one task with the guarded ReACT agent of the shared runtime:
+        the session's real LLM, built-in/polyglot/MCP tools, skills, guardrails.
+        No simulated answers: a missing or failing LLM is reported as an error.
+        """
+        length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(length).decode("utf-8")
+        try:
+            data = json.loads(body) if body else {}
+        except ValueError as e:
+            _json_reply(self, 400, {"error": f"Invalid JSON: {e}", "output": ""})
+            return
+        task = str(data.get("task", "")).strip()
+        session_id = data.get("session_id", "default")
+        user_id = data.get("user_id", "default_user")
+        stream_mode = bool(data.get("stream", False) or "text/event-stream" in self.headers.get("Accept", ""))
+        if not task:
+            _json_reply(self, 400, {"error": "Empty task", "output": ""})
+            return
+        try:
+            attachment_objs = [Attachment.from_dict(a) for a in data.get("attachments", [])]
+        except Exception as e:
+            _json_reply(self, 400, {"error": f"Invalid attachment: {e}", "output": ""})
+            return
+
+        start = time.perf_counter()
+        cfg = get_config()
+        sess = session_mgr.get_or_create(session_id=session_id, user_id=user_id)
+        sess.last_active = time.time()
+        context = [Message(role=t["role"], content=t["content"])
+                   for t in sess.working_memory.get_context() if t.get("role") in ("user", "assistant")]
+
+        # Jev: real System-1 routing hint only; it never answers in place of the agent.
+        reflex_action, confidence, jev_note = "none", None, "Jev disabled"
+        if cfg.jev.enabled:
+            try:
+                dec = JevSystem1Proxy(cfg.jev).decide(task)
+                reflex_action, confidence = dec.choice, dec.confidence
+                jev_note = f"Jev hint: {dec.choice} ({dec.confidence:.2f}, {dec.latency_ms} ms)"
+            except JevUnavailableError as e:
+                jev_note = f"Jev hint unavailable: {e}"
+
+        try:
+            llm = sess.get_llm_provider()
+            model_name = llm.get_model_name()
+        except LLMNotConfiguredError as e:
+            self._execute_error(stream_mode, 503, str(e), sess, start, "none")
+            return
+
+        rt = get_runtime()
+        harness = None
+        from octopussy.runtime import build_harness
+        harness = build_harness(cfg, approver=None)
+        harness.policy.deny |= set(DISABLED_TOOLS)
+        agent = ReACTAgent("Octopussy", llm, rt.registry, harness=harness, skills=rt.skills,
+                           instructions=(f"You assist user '{sess.user_id}' in session '{sess.title}'. "
+                                         "Use tools when they help; never invent tool results."),
+                           max_iterations=int(data.get("max_iterations", 8)))
+        reasoning = f"ReACT agent with {model_name}. {jev_note}."
+        meta = {
+            "action": "react_agent",
+            "reflex_action": reflex_action,
+            "confidence": confidence,
+            "reasoning": reasoning,
+            "latency_ms": round((time.perf_counter() - start) * 1000.0, 2),
+            "llm_provider": model_name,
+            "session_id": sess.session_id,
+            "user_id": sess.user_id,
+        }
+        steps: List[Dict[str, str]] = []
+
+        if stream_mode:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("Connection", "close")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            self._send_sse("metadata", meta)
+
+        def on_step(phase: str, detail: str):
+            steps.append({"phase": phase, "detail": detail})
+            if stream_mode:
+                try:
+                    self._send_sse("step", {"phase": phase, "detail": detail})
+                except OSError:
+                    pass
+
+        agent.add_listener(on_step)
+        sess.working_memory.add_turn("user", task, attachments=[a.to_dict() for a in attachment_objs])
+        try:
+            output_text = agent.run(task, context=context, attachments=attachment_objs)
+        except Exception as e:
+            logger.warning("Agent run failed: %s", e)
+            session_mgr.persist(sess)
+            if stream_mode:
+                self._send_sse("error", {"error": f"{type(e).__name__}: {e}", "steps": steps})
+                self.close_connection = True
+            else:
+                _json_reply(self, 502, {**meta, "error": f"{type(e).__name__}: {e}", "output": "",
+                                        "steps": steps})
+            return
+
+        sess.working_memory.add_turn("assistant", output_text)
+        session_mgr.persist(sess)
+        latency = round((time.perf_counter() - start) * 1000.0, 2)
+        if stream_mode:
+            self._send_sse("token", {"token": output_text})
+            self._send_sse("done", {"output": output_text, "latency_ms": latency,
+                                    "session_id": sess.session_id, "llm_provider": model_name})
+            self.close_connection = True
+            return
+        _json_reply(self, 200, {**meta, "latency_ms": latency, "output": output_text, "steps": steps})
+
+    def _send_sse(self, evt: str, payload: Dict[str, Any]) -> None:
+        self.wfile.write(f"event: {evt}\ndata: {json.dumps(payload, default=str)}\n\n".encode("utf-8"))
+        self.wfile.flush()
+
+    def _execute_error(self, stream_mode: bool, status: int, message: str, sess, start, provider: str) -> None:
+        if stream_mode:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self._send_sse("error", {"error": message})
+            self.close_connection = True
+            return
+        _json_reply(self, status, {"error": message, "output": "", "session_id": sess.session_id,
+                                   "llm_provider": provider,
+                                   "latency_ms": round((time.perf_counter() - start) * 1000.0, 2)})
 
 def run_server(host: str = "0.0.0.0", port: int = 8080):
     server = ThreadingHTTPServer((host, port), OctopussyHandler)

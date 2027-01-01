@@ -59,13 +59,31 @@ class TestChannelsSchedulerMultimodal(unittest.TestCase):
             os.remove(tf_path)
 
     def test_speech_engine(self):
+        import shutil
+        from octopussy.multimodal.speech import SpeechUnavailableError
         engine = SpeechEngine()
+        engine.stt_command = None
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
             wav_path = tf.name
         try:
-            self.assertTrue(engine.text_to_speech("Octopussy is online", wav_path))
-            transcription = engine.speech_to_text(wav_path)
-            self.assertIn("Octopussy", transcription)
+            if any(shutil.which(b) for b in ("espeak-ng", "espeak", "pico2wave")):
+                self.assertTrue(engine.text_to_speech("Octopussy is online", wav_path))
+            else:
+                with self.assertRaises(SpeechUnavailableError):
+                    engine.text_to_speech("Octopussy is online", wav_path)
+            # STT: a real engine or a clear error; never a fixed transcript.
+            try:
+                import faster_whisper  # noqa: F401
+                has_stt = True
+            except ImportError:
+                try:
+                    import whisper  # noqa: F401
+                    has_stt = True
+                except ImportError:
+                    has_stt = False
+            if not has_stt:
+                with self.assertRaises(SpeechUnavailableError):
+                    engine.speech_to_text(wav_path)
         finally:
             if os.path.exists(wav_path):
                 os.remove(wav_path)

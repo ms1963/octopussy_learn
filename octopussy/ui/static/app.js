@@ -817,12 +817,13 @@ function safeStorageGet(key, fallback) {
           badge.textContent = '● ' + (data.status_label || 'ACTIVE');
           if (modeBadge) modeBadge.textContent = isCustom ? 'Custom Session Override' : (data.details || 'Live LLM Endpoint');
         } else {
-          // If neither primary nor fallback connected, report simulated mock accurately
-          providerEl.textContent = 'Provider: ' + (prov || 'OLLAMA').toUpperCase() + ' (OFFLINE)';
-          modelEl.textContent = mod + ' → MOCK FALLBACK';
+          // Neither primary nor fallback answers: there is no simulated substitute.
+          const label = data.status_label || 'OFFLINE';
+          providerEl.textContent = 'Provider: ' + (prov && prov !== 'none' ? prov : (data.provider || 'none')).toUpperCase() + ' (' + label + ')';
+          modelEl.textContent = (mod || data.model || 'no model') + ' - tasks fail until a provider answers';
           badge.className = 'status-indicator disconnected';
-          badge.textContent = '● SIMULATED (MOCK)';
-          if (modeBadge) modeBadge.textContent = data.details || 'Connection failed - Using Local Mock Engine';
+          badge.textContent = '● ' + label;
+          if (modeBadge) modeBadge.textContent = data.details || 'No LLM provider reachable';
         }
 
         // Update Jev badge if in response
@@ -831,8 +832,8 @@ function safeStorageGet(key, fallback) {
         }
       } catch (e) {
         console.warn('Status probe error:', e);
-        document.getElementById('llm-provider-name').textContent = 'Provider: MOCK FALLBACK';
-        document.getElementById('llm-model-name').textContent = 'Autonomous Simulation Engine';
+        document.getElementById('llm-provider-name').textContent = 'Provider: UNKNOWN';
+        document.getElementById('llm-model-name').textContent = 'Status endpoint not reachable';
         const badge = document.getElementById('llm-status-badge');
         badge.className = 'status-indicator disconnected';
         badge.textContent = '● OFFLINE';
@@ -1131,21 +1132,16 @@ function safeStorageGet(key, fallback) {
             let parsed;
             try { parsed = JSON.parse(dataStr); } catch(err) { continue; }
 
-            if (eventType === "provider_fallback") {
-              if (metaTagDiv) {
-                metaTagDiv.className = "meta-tag amber";
-                metaTagDiv.innerHTML = `⚠️ MOCK LLM FALLBACK <span style="font-size:0.65rem; color:var(--accent-amber); margin-left:6px;">● OFFLINE SIMULATOR (${escapeHtml(parsed.error || 'unreachable')})</span>`;
-              }
-              const badge = document.getElementById('llm-status-badge');
-              if (badge) {
-                badge.className = 'status-indicator disconnected';
-                badge.textContent = '● MOCK FALLBACK';
-              }
+            if (eventType === "step") {
+              const phase = escapeHtml(parsed.phase || '');
+              const detail = escapeHtml(String(parsed.detail || '').slice(0, 600));
+              thoughtDiv.innerHTML += `<br>• <code>${phase}</code> ${detail}`;
+              scrollFeedToBottom(true);
             } else if (eventType === "metadata") {
               thoughtDiv.innerHTML = `
                 <div class="meta-tag purple">REASONING & ROUTING (${parsed.latency_ms || 0}ms)</div><br>
                 • Action: <code>${escapeHtml(parsed.action || 'agent_execution')}</code><br>
-                • Confidence: <code>${(parsed.confidence || 1.0).toFixed(2)}</code><br>
+                • Jev: <code>${escapeHtml(parsed.reflex_action || 'none')}${(typeof parsed.confidence === 'number') ? ' (' + parsed.confidence.toFixed(2) + ')' : ''}</code><br>
                 • Model: <code>${escapeHtml(parsed.llm_provider || 'default')}</code><br>
                 • Trace: ${escapeHtml(parsed.reasoning || 'Executing plan')}
               `;
@@ -1169,7 +1165,8 @@ function safeStorageGet(key, fallback) {
               }
               speakText(parsed.output || fullOutput);
             } else if (eventType === "error") {
-              targetDiv.innerHTML += `<div style="color:var(--red); margin-top:8px;">[Runtime Error: ${escapeHtml(parsed.error)}]</div>`;
+              metaTagDiv.innerHTML = `OCTOPUSSY AGENT RESPONSE <span style="font-size:0.65rem; color:var(--red); margin-left:6px;">✗ FAILED</span>`;
+              targetDiv.innerHTML += `<div style="color:var(--red); margin-top:8px;">[Error: ${escapeHtml(parsed.error)}]</div>`;
             }
           }
         }

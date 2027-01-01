@@ -240,19 +240,19 @@ SUPPORTED_PROVIDERS: Dict[str, LLMProviderProfile] = {
     ),
     "aws": LLMProviderProfile(
         id="aws",
-        display_name="Amazon AWS Bedrock / Gateway",
+        display_name="Amazon AWS Bedrock (OpenAI-compatible endpoint)",
         category="enterprise",
-        default_base_url="https://bedrock-runtime.us-east-1.amazonaws.com/model",
-        default_model="anthropic.claude-3-5-sonnet-20241022-v2:0",
+        default_base_url="https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
+        default_model="openai.gpt-oss-120b-1:0",
         suggested_models=[
-            "anthropic.claude-3-5-sonnet-20241022-v2:0",
-            "meta.llama3-3-70b-instruct-v1:0",
-            "amazon.titan-text-express-v1"
+            "openai.gpt-oss-120b-1:0",
+            "openai.gpt-oss-20b-1:0"
         ],
-        env_key_var="AWS_SECRET_ACCESS_KEY",
+        env_key_var="AWS_BEARER_TOKEN_BEDROCK",
         requires_api_key=True,
-        api_family="aws",
-        description="Amazon Web Services managed serverless AI inference platform for foundation models."
+        api_family="openai",
+        description="Amazon Bedrock Chat Completions endpoint (bedrock-runtime.<region>.amazonaws.com/openai/v1) "
+                    "authenticated with an Amazon Bedrock API key (Bearer token)."
     )
 }
 

@@ -30,12 +30,16 @@ and released, and you will be credited unless you prefer to remain anonymous.
 
 Octopussy runs autonomous agents that can call tools, MCP servers, and external LLM APIs. When deploying it:
 
-- Keep API keys and tokens (`OPENROUTER_API_KEY`, `TELEGRAM_BOT_TOKEN`, `EMAIL_PASSWORD`, ...) in
+- Keep API keys and tokens (`OPENROUTER_API_KEY`, `TELEGRAM_BOT_TOKEN`, `SMTP_PASSWORD`, ...) in
   environment variables or a secrets manager — never commit them to `config.yaml` or JSON config files.
-- Do not expose the web dashboard (port `8080`) or the MCP server (port `8765`) to the public internet
-  without authentication and TLS in front of them.
-- Review the built-in guardrails, RBAC and token budget settings in `config.yaml`
-  (see `CONFIGURATION_GUIDE.md`) before enabling tools with file system, shell, or network access.
+- The web dashboard (port `8080`) has **no authentication** and binds to `0.0.0.0` by default. Start it with
+  `ui --host 127.0.0.1`, or put a reverse proxy with authentication and TLS in front of it. Do not expose it,
+  or an MCP server started with `--host 0.0.0.0`, to untrusted networks.
+- Tool permissions changed in the dashboard apply to the whole server and are lost on restart. Use
+  `harness.deny_tools` in `octopussy.json` for permanent rules.
+- The RBAC and token budget modules in `octopussy/security/` are not applied to web UI or CLI agent runs, and the
+  `security` blocks in `octopussy.json` / `config.yaml` are not read by the agent runtime. Set spending limits at
+  your LLM provider.
 - Only install skills, extensions and MCP servers from sources you trust.
 
 ## Guardrails in the agent harness (2.0)

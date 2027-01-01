@@ -51,3 +51,6 @@ plugins/
 *~
 .DS_Store
 Thumbs.db
+
+# Skills proposed by self-learning at runtime (reviewed via `octopussy skills`)
+data/skills/

@@ -39,5 +39,7 @@ class BlackboardWorkflow(BaseWorkflow):
                 if "RESOLVED:" in out:
                     self.blackboard.set("final_solution", out.split("RESOLVED:", 1)[1].strip(), agent.name)
                     return self.blackboard.snapshot()
-        self.blackboard.set("final_solution", "Max blackboard cycles completed", "System")
+        # No invented solution: report honestly that the agents did not resolve the problem.
+        self.blackboard.set("final_solution", None, "System")
+        self.blackboard.set("status", f"unresolved after {self.max_cycles} cycles", "System")
         return self.blackboard.snapshot()

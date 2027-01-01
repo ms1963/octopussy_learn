@@ -3,12 +3,14 @@ import os
 import sys
 import tempfile
 import json
+import io
 from unittest.mock import MagicMock, patch
 
 from octopussy.help.manual import HelpSystem
 from octopussy.security.token_budget import TokenBudgetManager
-from octopussy.multimodal.speech import SpeechEngine
+from octopussy.multimodal.speech import SpeechEngine, SpeechUnavailableError
 from octopussy.channels.email_adapter import EmailAdapter
+from octopussy.channels.gateway import ChannelError
 from octopussy.channels.telegram_adapter import TelegramAdapter
 from octopussy.doctor.self_diagnosis import SelfDiagnosisEngine
 from octopussy.llm.failover import FailoverLLMProvider
@@ -46,17 +48,23 @@ class TestCoverageBoost(unittest.TestCase):
     def test_speech_engine(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             out_wav = os.path.join(tmpdir, "test.wav")
-            engine = SpeechEngine()
-            res = engine.synthesize("Hello world", out_wav)
-            self.assertTrue(os.path.exists(res))
-            self.assertGreater(os.path.getsize(res), 0)
-            transcript = engine.transcribe(out_wav)
-            self.assertIsInstance(transcript, str)
+            engine = SpeechEngine(stt_command="")
+            engine.stt_command = None
+            import shutil
+            if not any(shutil.which(b) for b in ("espeak-ng", "espeak", "pico2wave")):
+                # No engine installed: a clear error, never a fake audio file.
+                with self.assertRaises(SpeechUnavailableError):
+                    engine.synthesize("Hello world", out_wav)
+                self.assertFalse(os.path.exists(out_wav))
+            else:
+                res = engine.synthesize("Hello world", out_wav)
+                self.assertGreater(os.path.getsize(res), 0)
 
     def test_email_adapter(self):
         adapter = EmailAdapter(smtp_host="localhost", smtp_port=25, user="test@example.com", password="pwd")
-        inbox = adapter.receive()
-        self.assertIsNone(inbox)
+        # No IMAP host configured: an error instead of a silent empty inbox.
+        with self.assertRaises(ChannelError):
+            adapter.receive()
 
     def test_doctor_self_diagnosis_actions(self):
         report = SelfDiagnosisEngine.diagnose_and_repair(auto_repair=True)
@@ -80,8 +88,19 @@ class TestCoverageBoost(unittest.TestCase):
 
     def test_expanded_builtin_tools(self):
         # 1. web_search
-        res_search = web_search("Python 3.12 release notes")
-        self.assertIn("Python", res_search)
+        from unittest import mock
+        html = ('<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.python.org%2F3.12%2F">'
+                'Python <b>3.12</b> notes</a><a class="result__snippet" href="x">What is new</a>')
+        class _Resp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        with mock.patch("octopussy.tools.builtin.urllib.request.urlopen", return_value=_Resp(html.encode())):
+            res_search = web_search("Python 3.12 release notes")
+        self.assertIn("https://docs.python.org/3.12/", res_search)
+        self.assertIn("Python 3.12 notes", res_search)
+        with mock.patch("octopussy.tools.builtin.urllib.request.urlopen", side_effect=OSError("offline")):
+            with self.assertRaises(RuntimeError):
+                web_search("anything")
 
         # 2. web_fetch error and parsing
         res_fetch = web_fetch("https://invalid-non-existent-site-xyz-123.com")

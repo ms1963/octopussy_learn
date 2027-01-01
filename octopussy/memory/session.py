@@ -1,9 +1,16 @@
+"""
+Chat sessions of the web console. Sessions are persisted as JSON files in
+OCTO_SESSIONS_DIR (default data/sessions) and reloaded on start. API keys of
+per-session LLM settings are kept in memory only and never written to disk.
+"""
 import os
 import json
 import time
+import logging
 import threading
+import dataclasses
 from typing import Dict, Any, List, Optional
-from octopussy.config import get_config, OctopussyConfig, LLMConfig
+from octopussy.config import get_config, LLMConfig
 from octopussy.memory.working import WorkingMemory
 from octopussy.llm.base import BaseLLMProvider
 from octopussy.llm.factory import create_llm_provider
@@ -31,7 +38,8 @@ class Session:
             fallback_model = self.llm_config.get("fallback_model", cfg.llm.fallback_model)
             fallback_base_url = self.llm_config.get("fallback_base_url", cfg.llm.fallback_base_url)
 
-            custom_cfg = OctopussyConfig(
+            custom_cfg = dataclasses.replace(
+                cfg,
                 llm=LLMConfig(
                     provider=provider,
                     model=model,
@@ -40,14 +48,10 @@ class Session:
                     fallback_provider=fallback_provider,
                     fallback_model=fallback_model,
                     fallback_base_url=fallback_base_url,
+                    fallback_api_key=self.llm_config.get("fallback_api_key", cfg.llm.fallback_api_key),
                     temperature=self.llm_config.get("temperature", cfg.llm.temperature),
                     max_tokens=self.llm_config.get("max_tokens", cfg.llm.max_tokens)
-                ),
-                jev=cfg.jev,
-                mcp=cfg.mcp,
-                plugins_dir=cfg.plugins_dir,
-                wiki_dir=cfg.wiki_dir,
-                log_level=cfg.log_level
+                )
             )
             return create_llm_provider(custom_cfg)
         return create_llm_provider(cfg)
@@ -72,16 +76,69 @@ class Session:
             "is_custom_llm": bool(self.llm_config)
         }
 
+    def to_record(self) -> Dict[str, Any]:
+        """Serializable state without secrets and without inline attachment data."""
+        turns = []
+        for t in self.working_memory.get_context():
+            atts = [{k: v for k, v in a.items() if k not in ("data", "base64", "content")}
+                    for a in t.get("attachments", []) if isinstance(a, dict)]
+            turns.append({"role": t["role"], "content": t["content"], "attachments": atts})
+        llm = {k: v for k, v in self.llm_config.items() if k not in ("api_key", "fallback_api_key")}
+        return {"session_id": self.session_id, "user_id": self.user_id, "title": self.title,
+                "created_at": self.created_at, "last_active": self.last_active,
+                "llm_config": llm, "turns": turns}
+
+    @classmethod
+    def from_record(cls, rec: Dict[str, Any]) -> "Session":
+        s = cls(rec["session_id"], rec.get("user_id", "default_user"), rec.get("title"), rec.get("llm_config") or {})
+        s.created_at = rec.get("created_at", s.created_at)
+        s.last_active = rec.get("last_active", s.last_active)
+        for t in rec.get("turns", []):
+            s.working_memory.add_turn(t.get("role", "user"), t.get("content", ""), t.get("attachments"))
+        return s
+
+
+logger = logging.getLogger("octopussy.memory.session")
+
+
 class SessionManager:
     _instance = None
     _init_lock = threading.Lock()
 
-    def __init__(self):
+    def __init__(self, storage_dir: Optional[str] = None):
         self._lock = threading.RLock()
         self._sessions: Dict[str, Session] = {}
-        # Ensure default session exists
-        default_sess = Session(session_id="default", user_id="default_user", title="Main Session")
-        self._sessions["default"] = default_sess
+        self.storage_dir = storage_dir or os.getenv("OCTO_SESSIONS_DIR", os.path.join("data", "sessions"))
+        self._load_all()
+        if "default" not in self._sessions:
+            self._sessions["default"] = Session(session_id="default", user_id="default_user", title="Main Session")
+
+    def _path(self, session_id: str) -> str:
+        safe = "".join(c for c in session_id if c.isalnum() or c in "-_") or "session"
+        return os.path.join(self.storage_dir, f"{safe}.json")
+
+    def _load_all(self) -> None:
+        if not os.path.isdir(self.storage_dir):
+            return
+        for name in os.listdir(self.storage_dir):
+            if not name.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(self.storage_dir, name), "r", encoding="utf-8") as f:
+                    sess = Session.from_record(json.load(f))
+                self._sessions[sess.session_id] = sess
+            except Exception as e:
+                logger.warning("Session file %s skipped: %s", name, e)
+
+    def persist(self, session: Session) -> None:
+        """Write one session to disk (atomic replace)."""
+        os.makedirs(self.storage_dir, exist_ok=True)
+        path = self._path(session.session_id)
+        tmp = path + ".tmp"
+        with self._lock:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(session.to_record(), f, ensure_ascii=False, indent=1)
+            os.replace(tmp, path)
 
     @classmethod
     def get_instance(cls) -> 'SessionManager':
@@ -97,6 +154,7 @@ class SessionManager:
         sess = Session(session_id=s_id, user_id=user_id, title=title, llm_config=llm_config)
         with self._lock:
             self._sessions[s_id] = sess
+        self.persist(sess)
         return sess
 
     def get_session(self, session_id: str) -> Optional[Session]:
@@ -128,5 +186,9 @@ class SessionManager:
         with self._lock:
             if session_id in self._sessions and session_id != "default":
                 del self._sessions[session_id]
+                try:
+                    os.remove(self._path(session_id))
+                except FileNotFoundError:
+                    pass
                 return True
             return False

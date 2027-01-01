@@ -46,7 +46,7 @@ class SystemDoctor:
             reports.append({
                 "check": f"LLM Provider ({p_name.upper()} / {m_name})",
                 "status": "PASS" if connected else "WARN",
-                "details": details or ("Connected" if connected else "Offline / Local Synthesis Fallback")
+                "details": details or ("Connected" if connected else "Not reachable - no offline substitute is used")
             })
         except Exception as e:
             reports.append({

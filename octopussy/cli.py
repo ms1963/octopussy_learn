@@ -4,12 +4,10 @@ import argparse
 import logging
 from typing import List
 from octopussy.config import OctopussyConfig, get_config, set_config
-from octopussy.jev.client import JevSystem1Proxy, JevConfig
-from octopussy.tools.builtin import create_default_registry
+from octopussy.jev.client import JevSystem1Proxy, JevConfig, JevUnavailableError
 from octopussy.doctor.diagnostics import SystemDoctor
 from octopussy.doctor.self_diagnosis import SelfDiagnosisEngine
 from octopussy.llm.factory import create_llm_provider
-from octopussy.llm.base import Message
 from octopussy.llm.attachment import Attachment
 
 logger = logging.getLogger("octopussy.cli")
@@ -169,52 +167,22 @@ def main(args: List[str] = None):
         run_server(host=args.host, port=args.port)
     elif args.command == "run":
         full_task = " ".join(args.task)
-        proxy = JevSystem1Proxy(cfg.jev)
-        dec = proxy.decide(full_task)
-        print(f"[*] Jev Reflex Action: {dec.action} (confidence: {dec.confidence:.2f}, latency: {dec.latency_ms:.2f}ms)")
-        reg = create_default_registry()
-        
-        lower_t = full_task.lower()
-        if "wiki write" in lower_t:
-            parts = full_task.split("wiki write", 1)[1].strip().split(" ", 1)
-            title = parts[0] if len(parts) > 0 else "Note"
-            content = parts[1] if len(parts) > 1 else "Auto-generated note"
-            print(f"[*] Wiki Write: {reg.execute('wiki_write', title=title, content=content)}")
-        elif "wiki search" in lower_t or ("wiki" in lower_t and "search" in lower_t):
-            q = full_task.replace("wiki", "").replace("search", "").strip() or "index"
-            print(f"[*] Wiki Search: {reg.execute('wiki_search', query=q)}")
-        elif "calc" in lower_t or (any(c in full_task for c in "+-*/") and not any(w in lower_t for w in ["wiki", "agent", "task", "haiku", "poem", "essay", "write"])):
-            expr = "".join(c for c in full_task if c in "0123456789+-*/. ()")
-            if expr.strip():
-                print(f"[*] Tool Execution (calculator): {reg.execute('calculator', expression=expr.strip())}")
-        else:
-            # Invoke active LLM provider (OpenRouter, Ollama, etc.)
-            provider = create_llm_provider(cfg)
-            model_display = provider.get_model_name()
-            print(f"[*] Querying LLM Provider: {model_display} ...")
+        if cfg.jev.enabled:
             try:
-                system_prompt = (
-                    "You are Octopussy, a sharp, professional, and capable autonomous AI agent. "
-                    "Provide a direct, thorough, high-quality, and complete response to the user's task."
-                )
-                attachments_list = []
-                for attach_path in getattr(args, "attach", []):
-                    try:
-                        att = Attachment.from_file(attach_path)
-                        attachments_list.append(att)
-                        print(f"[*] Attached {att.type}: {att.filename} ({att.mime_type})")
-                    except Exception as err:
-                        print(f"[!] Failed to attach {attach_path}: {err}")
-
-                resp = provider.generate([
-                    Message(role="system", content=system_prompt),
-                    Message(role="user", content=full_task, attachments=attachments_list)
-                ])
-                print("\n" + resp.content.strip() + "\n")
-                print(f"[*] Task completed: {full_task}")
-            except Exception as e:
-                print(f"[!] LLM Execution failed: {e}")
-                print(f"[*] Task completed with errors: {full_task}")
+                dec = JevSystem1Proxy(cfg.jev).decide(full_task)
+                print(f"[*] Jev routing hint: {dec.action} (confidence: {dec.confidence:.2f}, {dec.latency_ms:.2f} ms)")
+            except JevUnavailableError as e:
+                print(f"[*] Jev hint skipped: {e}")
+        attachments = []
+        for attach_path in getattr(args, "attach", []):
+            try:
+                att = Attachment.from_file(attach_path)
+                attachments.append(att)
+                print(f"[*] Attached {att.type}: {att.filename} ({att.mime_type})")
+            except Exception as err:
+                print(f"[!] Failed to attach {attach_path}: {err}")
+                return 2
+        return _run_agent(cfg, full_task, attachments=attachments, learning=False)
     elif args.command == "tools":
         return _cmd_tools(args, cfg)
     elif args.command == "agent":
@@ -268,18 +236,34 @@ def _print_activity(name):
 
 
 def _cmd_agent(args, cfg) -> int:
+    allowed = [t.strip() for t in args.allow.split(",") if t.strip()] if args.allow else None
+    return _run_agent(cfg, " ".join(args.task), allowed=allowed, learning=not args.no_learn,
+                      max_iterations=args.max_iterations)
+
+
+def _run_agent(cfg, task, attachments=None, allowed=None, learning=True, max_iterations=8) -> int:
+    """Run the guarded ReACT agent with the real LLM, tools, MCP servers and skills."""
     from octopussy.agents.react import ReACTAgent
+    from octopussy.llm.factory import LLMNotConfiguredError
     from octopussy.runtime import build_runtime, console_approver
-    llm = create_llm_provider(cfg)
-    rt = build_runtime(cfg, llm=llm, approver=console_approver(), learning=not args.no_learn)
+    try:
+        llm = create_llm_provider(cfg)
+    except LLMNotConfiguredError as e:
+        print(f"[!] {e}")
+        return 2
+    print(f"[*] LLM: {llm.get_model_name()}")
+    rt = build_runtime(cfg, llm=llm, approver=console_approver(), learning=learning)
     try:
         for err in rt.errors:
             print(f"[WARN] {err}")
-        allowed = [t.strip() for t in args.allow.split(",") if t.strip()] if args.allow else None
         agent = ReACTAgent("Octopussy", llm, rt.registry, harness=rt.harness, allowed_tools=allowed,
-                           skills=rt.skills, learner=rt.learner, max_iterations=args.max_iterations)
+                           skills=rt.skills, learner=rt.learner, max_iterations=max_iterations)
         agent.add_listener(_print_activity("octopussy"))
-        answer = agent.run(" ".join(args.task))
+        try:
+            answer = agent.run(task, attachments=attachments)
+        except Exception as e:
+            print(f"[!] Agent run failed: {e}")
+            return 1
         print("\n" + answer + "\n")
         if rt.learner is not None:
             pending = rt.learner.list_pending()
@@ -292,8 +276,13 @@ def _cmd_agent(args, cfg) -> int:
 
 def _cmd_team(args, cfg) -> int:
     from octopussy.multiagent import build_team, load_team_file
+    from octopussy.llm.factory import LLMNotConfiguredError
     from octopussy.runtime import build_runtime, console_approver
-    llm = create_llm_provider(cfg)
+    try:
+        llm = create_llm_provider(cfg)
+    except LLMNotConfiguredError as e:
+        print(f"[!] {e}")
+        return 2
     rt = build_runtime(cfg, llm=llm, approver=console_approver(), learning=False)
     try:
         team = build_team(load_team_file(args.file), llm, rt.registry, harness=rt.harness, skills=rt.skills,

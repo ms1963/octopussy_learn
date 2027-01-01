@@ -5,21 +5,35 @@ Provides management, dynamic configuration, health probing, and message exchange
 across external messaging channels, MCP tool transports, and custom model endpoints.
 """
 
+import hashlib
+import hmac
+import json
 import logging
+import os
+import urllib.error
+import urllib.request
 from abc import ABC, abstractmethod
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Callable
 from dataclasses import dataclass, field
 
 logger = logging.getLogger("octopussy.channels.gateway")
 
+_SECRET_KEYS = ("token", "bot_token", "password", "secret", "secret_token", "api_key")
+
+
+class ChannelError(RuntimeError):
+    """A channel could not deliver or fetch a message. Raised instead of pretending success."""
+
+
 @dataclass
 class AdapterConfig:
     name: str
-    adapter_type: str  # "channel" (telegram, email, webhook), "mcp" (stdio, sse), "llm_endpoint"
+    adapter_type: str  # "channel" (telegram, email, webhook), "mcp", "llm_endpoint"
     enabled: bool = True
     config: Dict[str, Any] = field(default_factory=dict)
-    status: str = "configured"  # "connected", "configured", "disabled", "error"
+    status: str = "configured"  # "configured", "not_configured", "disabled", "error"
     description: str = ""
+
 
 class BaseChannelAdapter(ABC):
     @abstractmethod
@@ -31,40 +45,109 @@ class BaseChannelAdapter(ABC):
         pass
 
     def test_connection(self) -> Dict[str, Any]:
-        return {"status": "ok", "details": "Base adapter functional"}
+        return {"status": "unknown", "details": "adapter offers no connection test"}
+
 
 class WebhookAdapter(BaseChannelAdapter):
-    """Generic Webhook Adapter for HTTP POST/REST inbound & outbound integration."""
-    def __init__(self, endpoint_url: str = "", secret_token: str = ""):
+    """
+    Outbound: HTTP POST of {"recipient", "text"} as JSON to endpoint_url. With a secret the body is
+    signed: header X-Octopussy-Signature: sha256=<hex HMAC of the body>.
+    Inbound: the web server (or any caller) pushes received events with push_inbound().
+    """
+    channel_name = "webhook"
+
+    def __init__(self, endpoint_url: str, secret_token: str = "", timeout: float = 10.0):
+        if not endpoint_url:
+            raise ChannelError("Webhook needs an endpoint URL (OCTO_WEBHOOK_URL).")
         self.endpoint_url = endpoint_url
         self.secret_token = secret_token
+        self.timeout = timeout
         self.inbox: List[Dict[str, str]] = []
 
-    def send(self, recipient: str, text: str) -> bool:
-        logger.info(f"WebhookAdapter: Outbound payload to {recipient or self.endpoint_url}: {text[:50]}...")
+    def send(self, recipient: str, text: str, **extra: Any) -> bool:
+        body = json.dumps({"recipient": recipient, "text": text, **extra}).encode("utf-8")
+        headers = {"Content-Type": "application/json", "User-Agent": "Octopussy-Webhook"}
+        if self.secret_token:
+            sig = hmac.new(self.secret_token.encode("utf-8"), body, hashlib.sha256).hexdigest()
+            headers["X-Octopussy-Signature"] = f"sha256={sig}"
+        req = urllib.request.Request(self.endpoint_url, data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                if not 200 <= resp.status < 300:
+                    raise ChannelError(f"Webhook {self.endpoint_url}: HTTP {resp.status}")
+        except urllib.error.HTTPError as e:
+            raise ChannelError(f"Webhook {self.endpoint_url}: HTTP {e.code}") from None
+        except (urllib.error.URLError, OSError) as e:
+            raise ChannelError(f"Webhook {self.endpoint_url} failed: {e}") from None
         return True
 
     def receive(self) -> Optional[Dict[str, str]]:
-        if self.inbox:
-            return self.inbox.pop(0)
-        return None
+        return self.inbox.pop(0) if self.inbox else None
 
     def push_inbound(self, sender: str, text: str):
         self.inbox.append({"sender": sender, "text": text})
 
     def test_connection(self) -> Dict[str, Any]:
-        return {"status": "healthy", "details": f"Webhook endpoint target: {self.endpoint_url or 'Local buffer'}"}
+        return {"status": "configured", "details": f"POST target {self.endpoint_url} (not probed)"}
+
+
+def _build_telegram(c: Dict[str, Any]) -> BaseChannelAdapter:
+    from octopussy.channels.telegram import TelegramAdapter
+    return TelegramAdapter(c.get("token", ""))
+
+
+def _build_email(c: Dict[str, Any]) -> BaseChannelAdapter:
+    from octopussy.channels.email_adapter import EmailAdapter
+    if not c.get("host"):
+        raise ChannelError("E-mail needs SMTP_HOST.")
+    return EmailAdapter(smtp_host=c["host"], smtp_port=int(c.get("port") or 587), imap_host=c.get("imap_host"),
+                        username=c.get("user"), password=c.get("password"), from_addr=c.get("from"))
+
+
+def _build_webhook(c: Dict[str, Any]) -> BaseChannelAdapter:
+    return WebhookAdapter(c.get("endpoint_url", ""), c.get("secret", ""))
+
+
+# Built-in channels: settings read from the environment, adapter factory.
+_BUILTIN: Dict[str, Dict[str, Any]] = {
+    "telegram": {
+        "description": "Telegram Bot API (sendMessage / getUpdates)",
+        "env": {"token": "TELEGRAM_BOT_TOKEN"},
+        "required": ("token",),
+        "factory": _build_telegram,
+    },
+    "email": {
+        "description": "SMTP (send) and IMAP (receive) e-mail",
+        "env": {"host": "SMTP_HOST", "port": "SMTP_PORT", "user": "SMTP_USER", "password": "SMTP_PASSWORD",
+                "from": "SMTP_FROM", "imap_host": "IMAP_HOST"},
+        "required": ("host",),
+        "factory": _build_email,
+    },
+    "webhook": {
+        "description": "Outbound HTTP POST webhook (HMAC-signed with a secret)",
+        "env": {"endpoint_url": "OCTO_WEBHOOK_URL", "secret": "OCTO_WEBHOOK_SECRET"},
+        "required": ("endpoint_url",),
+        "factory": _build_webhook,
+    },
+}
+
+
+def _masked(config: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: ("********" if (k in _SECRET_KEYS and v) else v) for k, v in config.items()}
+
 
 class ChannelGateway:
     """
     GoF Adapter & Broker Pattern:
     Manages channel adapters, routing, health status, and dynamic adapter registration.
+    Built-in channels are only active when really configured (environment or configure_adapter).
     """
     _instance = None
 
     def __init__(self):
         self.adapters: Dict[str, BaseChannelAdapter] = {}
         self.configs: Dict[str, AdapterConfig] = {}
+        self._factories: Dict[str, Callable[[Dict[str, Any]], BaseChannelAdapter]] = {}
         self._init_default_adapters()
 
     @classmethod
@@ -74,90 +157,80 @@ class ChannelGateway:
         return cls._instance
 
     def _init_default_adapters(self):
-        # Default Telegram Adapter
-        from octopussy.channels.telegram_adapter import TelegramAdapter
-        from octopussy.channels.email_adapter import EmailAdapter
+        for name, spec in _BUILTIN.items():
+            settings = {k: os.environ[v] for k, v in spec["env"].items() if os.environ.get(v)}
+            self._factories[name] = spec["factory"]
+            self.configs[name] = AdapterConfig(name=name, adapter_type="channel", enabled=False,
+                                               config=settings, status="not_configured",
+                                               description=spec["description"])
+            if all(settings.get(k) for k in spec["required"]):
+                self._activate(name)
 
-        self.register_adapter("telegram", TelegramAdapter("SIMULATED_BOT_TOKEN"), AdapterConfig(
-            name="telegram",
-            adapter_type="channel",
-            enabled=True,
-            description="Telegram Bot API Gateway for bi-directional chat",
-            config={"token": "SIMULATED_BOT_TOKEN", "polling": False}
-        ))
-
-        self.register_adapter("email", EmailAdapter("smtp.mock.local", 587, "user", "pass"), AdapterConfig(
-            name="email",
-            adapter_type="channel",
-            enabled=False,
-            description="SMTP / IMAP Email Adapter for async ticketing and alerts",
-            config={"host": "smtp.mock.local", "port": 587, "user": "agent@domain.com"}
-        ))
-
-        self.register_adapter("webhook", WebhookAdapter("https://api.octopussy.internal/events"), AdapterConfig(
-            name="webhook",
-            adapter_type="channel",
-            enabled=True,
-            description="Universal REST Webhook Adapter for ERP/CI/CD integrations",
-            config={"endpoint_url": "https://api.octopussy.internal/events"}
-        ))
+    def _activate(self, name: str) -> None:
+        cfg = self.configs[name]
+        try:
+            self.adapters[name] = self._factories[name](cfg.config)
+            cfg.enabled, cfg.status = True, "configured"
+        except Exception as e:
+            self.adapters.pop(name, None)
+            cfg.enabled, cfg.status = False, f"error: {e}"
+            logger.warning("Channel '%s' not activated: %s", name, e)
 
     def register_adapter(self, channel_name: str, adapter: BaseChannelAdapter, config: Optional[AdapterConfig] = None):
         self.adapters[channel_name] = adapter
-        if config:
-            self.configs[channel_name] = config
-        else:
-            self.configs[channel_name] = AdapterConfig(
-                name=channel_name,
-                adapter_type="channel",
-                enabled=True,
-                description=f"Adapter for {channel_name}"
-            )
+        self._factories.pop(channel_name, None)
+        self.configs[channel_name] = config or AdapterConfig(
+            name=channel_name, adapter_type="channel", enabled=True, description=f"Adapter for {channel_name}")
         logger.info(f"Channel adapter '{channel_name}' registered.")
 
     def configure_adapter(self, channel_name: str, enabled: Optional[bool] = None, settings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         if channel_name not in self.configs:
             raise KeyError(f"Adapter '{channel_name}' not found")
         cfg = self.configs[channel_name]
-        if enabled is not None:
-            cfg.enabled = enabled
-            cfg.status = "connected" if enabled else "disabled"
         if settings:
-            cfg.config.update(settings)
+            cfg.config.update({k: v for k, v in settings.items() if v not in (None, "", "********")})
+        if channel_name in self._factories and (settings or enabled):
+            self._activate(channel_name)
+        if enabled is False:
+            cfg.enabled, cfg.status = False, "disabled"
+        elif enabled and channel_name not in self._factories and channel_name in self.adapters:
+            cfg.enabled, cfg.status = True, "configured"
         return self.get_adapter_info(channel_name)
 
-    def get_adapter_info(self, channel_name: str) -> Dict[str, Any]:
+    def get_adapter_info(self, channel_name: str, probe: bool = False) -> Dict[str, Any]:
         cfg = self.configs.get(channel_name)
         if not cfg:
             return {"name": channel_name, "status": "unknown"}
         adapter = self.adapters.get(channel_name)
-        test_res = {}
-        if adapter and hasattr(adapter, "test_connection") and cfg.enabled:
+        test_res: Dict[str, Any] = {}
+        if probe and adapter is not None and cfg.enabled:
             try:
                 test_res = adapter.test_connection()
             except Exception as e:
                 test_res = {"status": "error", "details": str(e)}
-
         return {
             "name": cfg.name,
             "type": cfg.adapter_type,
             "enabled": cfg.enabled,
             "status": cfg.status,
             "description": cfg.description,
-            "config": cfg.config,
+            "config": _masked(cfg.config),
             "probe": test_res
         }
 
-    def list_adapters(self) -> List[Dict[str, Any]]:
-        return [self.get_adapter_info(name) for name in self.configs.keys()]
+    def list_adapters(self, probe: bool = False) -> List[Dict[str, Any]]:
+        return [self.get_adapter_info(name, probe=probe) for name in self.configs.keys()]
 
-    def send_message(self, channel_name: str, recipient: str, text: str) -> bool:
+    def send_message(self, channel_name: str, recipient: str, text: str, subject: Optional[str] = None) -> bool:
+        """Deliver a message. Raises ChannelError/ValueError/KeyError instead of reporting false success."""
         cfg = self.configs.get(channel_name)
         if cfg and not cfg.enabled:
-            raise ValueError(f"Adapter '{channel_name}' is currently disabled.")
+            raise ValueError(f"Channel '{channel_name}' is not active ({cfg.status}).")
         adapter = self.adapters.get(channel_name)
         if not adapter:
             raise KeyError(f"No adapter registered for channel '{channel_name}'")
+        if subject is not None:
+            return adapter.send(recipient, text, subject=subject)
         return adapter.send(recipient, text)
 
     def poll_and_process(self, channel_name: str, handler_func) -> Optional[str]:

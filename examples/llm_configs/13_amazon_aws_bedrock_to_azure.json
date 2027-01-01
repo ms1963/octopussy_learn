@@ -1,8 +1,8 @@
 {
   "llm": {
     "provider": "aws",
-    "model": "meta.llama3-3-70b-instruct-v1:0",
-    "base_url": "https://bedrock-runtime.eu-central-1.amazonaws.com/model",
+    "model": "openai.gpt-oss-120b-1:0",
+    "base_url": "https://bedrock-runtime.eu-central-1.amazonaws.com/openai/v1",
     "temperature": 0.7,
     "max_tokens": 2048,
     "api_key": "aws-access-key-id",

@@ -22,9 +22,7 @@ class SelfReflectionEngine:
             "INSTRUCTIONS: <step-by-step instructions>"
         )
         resp = self.llm.generate([Message(role="user", content=prompt)]).content
-        s_name = "learned_pattern"
-        desc = "Self-learned skill"
-        instructions = resp
+        s_name, desc, instructions = None, None, None
         for line in resp.split("\n"):
             if line.startswith("SKILL_NAME:"):
                 s_name = line.replace("SKILL_NAME:", "").strip()
@@ -33,6 +31,9 @@ class SelfReflectionEngine:
             elif line.startswith("INSTRUCTIONS:"):
                 instructions = line.replace("INSTRUCTIONS:", "").strip()
 
+        if not (s_name and desc and instructions):
+            # The answer does not have the required format: learn nothing instead of guessing.
+            return None
         skill = AgentSkill(
             id=f"skill_{uuid.uuid4().hex[:6]}",
             name=s_name,

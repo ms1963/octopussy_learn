@@ -44,6 +44,8 @@ By participating in this project you agree to abide by the [Code of Conduct](COD
 - Use type hints and docstrings for public functions and classes.
 - Never commit secrets. API keys belong in environment variables (e.g. `OPENROUTER_API_KEY`),
   not in `config.yaml` or JSON config files.
+- Never add mocks, simulators or canned answers to `octopussy/`. Test doubles belong in `tests/support/`.
+  A feature that cannot reach its real system must fail with a clear error.
 
 ## Reporting bugs and requesting features
 

@@ -43,10 +43,11 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         self.provider_name = provider_name.lower()
         self.model = model
         self.base_url = base_url.rstrip("/")
-        self.api_key = api_key or os.getenv("OPENAI_API_KEY", "")
+        # No implicit environment lookup: a key meant for one vendor must never reach another endpoint.
+        self.api_key = api_key or ""
         self.extra_headers = extra_headers or {}
         self.extra_params = extra_params or {}
-        self.timeout = timeout
+        self.timeout = float(os.getenv("OCTO_LLM_TIMEOUT", timeout))
 
     def get_model_name(self) -> str:
         return f"{self.provider_name}/{self.model}"
@@ -69,8 +70,14 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                 formatted.append({"role": m.role, "content": parts})
         return formatted
 
-    def generate(self, messages: List[Message], **kwargs) -> LLMResponse:
+    def _completions_url(self) -> str:
         url = f"{self.base_url}/chat/completions"
+        if self.provider_name == "azure" and "api-version=" not in url:
+            url += "?api-version=" + os.getenv("AZURE_OPENAI_API_VERSION", "2024-10-21")
+        return url
+
+    def generate(self, messages: List[Message], **kwargs) -> LLMResponse:
+        url = self._completions_url()
         headers = {
             "Content-Type": "application/json",
             **self.extra_headers
@@ -113,7 +120,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         )
 
     def generate_stream(self, messages: List[Message], **kwargs) -> Iterator[str]:
-        url = f"{self.base_url}/chat/completions"
+        url = self._completions_url()
         headers = {
             "Content-Type": "application/json",
             **self.extra_headers
@@ -175,19 +182,19 @@ class AnthropicCompatibleProvider(BaseLLMProvider):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key or os.getenv("ANTHROPIC_API_KEY", "")
         self.anthropic_version = anthropic_version
-        self.timeout = timeout
+        self.timeout = float(os.getenv("OCTO_LLM_TIMEOUT", timeout))
 
     def get_model_name(self) -> str:
         return f"{self.provider_name}/{self.model}"
 
-    def generate(self, messages: List[Message], **kwargs) -> LLMResponse:
-        url = f"{self.base_url}/messages"
-        headers = {
+    def _headers(self) -> Dict[str, str]:
+        return {
             "x-api-key": self.api_key,
             "anthropic-version": self.anthropic_version,
             "Content-Type": "application/json"
         }
 
+    def _payload(self, messages: List[Message], **kwargs) -> Dict[str, Any]:
         system_prompt = ""
         chat_messages = []
         for m in messages:
@@ -204,9 +211,13 @@ class AnthropicCompatibleProvider(BaseLLMProvider):
         }
         if system_prompt.strip():
             payload["system"] = system_prompt.strip()
+        return payload
 
+    def generate(self, messages: List[Message], **kwargs) -> LLMResponse:
+        url = f"{self.base_url}/messages"
+        payload = self._payload(messages, **kwargs)
         start = time.perf_counter()
-        resp = requests.post(url, json=payload, headers=headers, timeout=self.timeout)
+        resp = requests.post(url, json=payload, headers=self._headers(), timeout=self.timeout)
         latency = (time.perf_counter() - start) * 1000.0
         resp.raise_for_status()
         data = resp.json()
@@ -232,6 +243,28 @@ class AnthropicCompatibleProvider(BaseLLMProvider):
         )
 
     def generate_stream(self, messages: List[Message], **kwargs) -> Iterator[str]:
-        # Simple fallback to generate and stream content
-        full_resp = self.generate(messages, **kwargs)
-        yield full_resp.content
+        """Real server-sent-event streaming of the Anthropic Messages API (content_block_delta events)."""
+        payload = self._payload(messages, **kwargs)
+        payload["stream"] = True
+        resp = requests.post(f"{self.base_url}/messages", json=payload, headers=self._headers(),
+                             stream=True, timeout=self.timeout)
+        resp.raise_for_status()
+        for line in resp.iter_lines():
+            if not line:
+                continue
+            line_str = line.decode("utf-8") if isinstance(line, bytes) else line
+            if not line_str.startswith("data:"):
+                continue
+            try:
+                event = json.loads(line_str[5:].strip())
+            except ValueError:
+                continue
+            etype = event.get("type")
+            if etype == "content_block_delta":
+                text = event.get("delta", {}).get("text")
+                if text:
+                    yield text
+            elif etype == "error":
+                raise RuntimeError(f"Anthropic stream error: {event.get('error')}")
+            elif etype == "message_stop":
+                break
