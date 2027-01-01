@@ -144,6 +144,12 @@ class TestSessionPersistence(unittest.TestCase):
 class TestUIMcpConnect(unittest.TestCase):
     """POST /api/mcp/servers starts and connects a real MCP server (Octopussy's own, over stdio)."""
 
+    def setUp(self):
+        from tests.support.isolation import IsolatedState
+        self._state = IsolatedState(require_login=False)
+        self._state.start()
+        self.addCleanup(self._state.stop)
+
     def _post(self, path, payload):
         from octopussy.ui.server import OctopussyHandler
         body = json.dumps(payload).encode()

@@ -52,6 +52,10 @@ security:
                 os.remove(yaml_path)
 
     def test_ui_handler_endpoints(self):
+        from tests.support.isolation import IsolatedState
+        state = IsolatedState(require_login=False)
+        state.start()
+        self.addCleanup(state.stop)
         server = HTTPServer(("127.0.0.1", 0), OctopussyHandler)
         port = server.server_address[1]
         t = threading.Thread(target=server.serve_forever, daemon=True)

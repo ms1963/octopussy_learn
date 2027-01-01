@@ -62,6 +62,14 @@ class _FakeBotAPI:
 
 
 class TestFastTargetedCoverage(unittest.TestCase):
+    def setUp(self):
+        from tests.support.isolation import IsolatedState
+        self._state = IsolatedState(require_login=False)
+        self._state.start()
+
+    def tearDown(self):
+        self._state.stop()
+
     def test_mock_llm(self):
         m = MockLLMProvider("mock-v1", {"ping": "pong"})
         self.assertEqual(m.get_model_name(), "mock-v1")

@@ -2,6 +2,7 @@ import unittest
 import os
 import sys
 import tempfile
+import shutil
 import json
 import io
 from unittest.mock import MagicMock, patch
@@ -106,13 +107,16 @@ class TestCoverageBoost(unittest.TestCase):
         res_fetch = web_fetch("https://invalid-non-existent-site-xyz-123.com")
         self.assertIn("Error", res_fetch)
 
-        # 3. create_agent
-        res_agent = create_agent(
-            name="DataAnalyst",
-            role="Data Specialist",
-            description="Analyzes tabular datasets and produces charts",
-            skills=["calculator", "csv_query"]
-        )
+        # 3. create_agent (into a temporary data folder, not the repository's data/agents)
+        agents_tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, agents_tmp, True)
+        with mock.patch.dict(os.environ, {"OCTOPUSSY_DATA_DIR": agents_tmp}):
+            res_agent = create_agent(
+                name="DataAnalyst",
+                role="Data Specialist",
+                description="Analyzes tabular datasets and produces charts",
+                skills=["calculator", "csv_query"]
+            )
         self.assertIn("DataAnalyst", res_agent)
 
         # 4. csv_query
