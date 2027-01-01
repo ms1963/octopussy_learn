@@ -18,6 +18,12 @@ class OllamaProvider(BaseLLMProvider):
         self.base_url = base_url.rstrip("/")
         # Ollama's own context window is small and silently truncates long prompts (system prompt + tools).
         self.num_ctx = int(os.getenv("OLLAMA_NUM_CTX", "16384"))
+        # Reasoning models (muse-glimmer, qwen3, deepseek-r1, gpt-oss ...) think before they
+        # answer when "think" is not set, which can take minutes on local hardware.
+        # OLLAMA_THINK=false (default) turns it off, true turns it on, "default" sends nothing.
+        think = os.getenv("OLLAMA_THINK", "false").strip().lower()
+        self.think: Optional[bool] = {"true": True, "1": True, "yes": True,
+                                      "false": False, "0": False, "no": False}.get(think)
 
     def get_model_name(self) -> str:
         return f"ollama/{self.model}"
@@ -28,21 +34,54 @@ class OllamaProvider(BaseLLMProvider):
             options["num_predict"] = int(kwargs["max_tokens"])
         return options
 
-    def generate(self, messages: List[Message], **kwargs) -> LLMResponse:
-        url = f"{self.base_url}/api/chat"
+    def _payload(self, messages: List[Message], stream: bool, **kwargs) -> Dict[str, Any]:
         payload = {
             "model": self.model,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
-            "stream": False,
+            "stream": stream,
             "options": self._options(**kwargs)
         }
-        start = time.perf_counter()
-        resp = requests.post(url, json=payload, timeout=self.timeout)
-        latency = (time.perf_counter() - start) * 1000.0
+        if self.think is not None:
+            payload["think"] = self.think
+        return payload
+
+    def _post(self, payload: Dict[str, Any], stream: bool = False):
+        resp = requests.post(f"{self.base_url}/api/chat", json=payload, stream=stream, timeout=self.timeout)
+        if getattr(resp, "status_code", 200) == 400 and "think" in payload and "think" in (resp.text or "").lower():
+            # This Ollama/model combination rejects the think flag: retry without it, once.
+            self.think = None
+            payload = {k: v for k, v in payload.items() if k != "think"}
+            resp = requests.post(f"{self.base_url}/api/chat", json=payload, stream=stream, timeout=self.timeout)
         resp.raise_for_status()
+        return resp
+
+    @staticmethod
+    def tool_calls_as_action(message: Dict[str, Any]) -> str:
+        """Native Ollama tool calls (message.tool_calls) as an ``Action:`` line for the ReACT parser."""
+        for tc in message.get("tool_calls") or []:
+            fn = tc.get("function") or {}
+            args = fn.get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = {"input": args}
+            if fn.get("name"):
+                return "Action: " + json.dumps({"tool": fn["name"], "arguments": args}, ensure_ascii=False)
+        return ""
+
+    def generate(self, messages: List[Message], **kwargs) -> LLMResponse:
+        payload = self._payload(messages, stream=False, **kwargs)
+        start = time.perf_counter()
+        resp = self._post(payload)
+        latency = (time.perf_counter() - start) * 1000.0
         data = resp.json()
 
-        content = data.get("message", {}).get("content", "")
+        message = data.get("message", {}) or {}
+        content = message.get("content", "") or ""
+        action = self.tool_calls_as_action(message)
+        if action:
+            content = (content.strip() + "\n" + action).strip()
         prompt_tokens = data.get("prompt_eval_count", 0)
         completion_tokens = data.get("eval_count", 0)
 
@@ -59,15 +98,7 @@ class OllamaProvider(BaseLLMProvider):
 
     def generate_stream(self, messages: List[Message], **kwargs) -> Iterator[str]:
         """Stream tokens directly from Ollama via newline-delimited JSON chunks."""
-        url = f"{self.base_url}/api/chat"
-        payload = {
-            "model": self.model,
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
-            "stream": True,
-            "options": self._options(**kwargs)
-        }
-        resp = requests.post(url, json=payload, stream=True, timeout=self.timeout)
-        resp.raise_for_status()
+        resp = self._post(self._payload(messages, stream=True, **kwargs), stream=True)
 
         for line in resp.iter_lines():
             if not line:

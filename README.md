@@ -227,7 +227,7 @@ octopussy/
 │   ├── multiagent/        # Supervisor, sequential, parallel, review, debate, blackboard, handoff
 │   ├── multimodal/        # Speech and file attachments
 │   ├── resilience/        # Circuit Breakers, Sagas, Backoff, Rate limiters
-│   ├── scheduler/         # Scheduled and recurring task engine
+│   ├── scheduler/         # Scheduled tasks: every N s, once at a time, daily; run history
 │   ├── security/          # Agent harness, guardrails, RBAC, token budgets
 │   ├── skills/            # Agent Skills (agentskills.io) and self-learning
 │   ├── tools/             # Built-in tools, registry, polyglot tools

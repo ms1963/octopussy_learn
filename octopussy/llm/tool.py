@@ -22,7 +22,9 @@ def get_active_llm_provider() -> Optional[BaseLLMProvider]:
 
 @tool(
     name="llm_generate",
-    description="Invoke an underlying Large Language Model provider to synthesize text, answer questions, or summarize content.",
+    description=("Send a separate prompt to the configured LLM provider (a nested call, slow). "
+                 "Only for delegating an isolated sub-task; an agent writes ordinary text itself. "
+                 "Hidden from ReACT agents unless allowed_tools names it."),
     params={"prompt": "User prompt", "system_prompt": "Optional system prompt", "max_tokens": "Maximum tokens to generate"},
 )
 def llm_generate(prompt: str, system_prompt: Optional[str] = None, max_tokens: int = 1024) -> str:

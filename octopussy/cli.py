@@ -64,6 +64,30 @@ def main(args: List[str] = None):
     users_p.add_argument("username", nargs="?", help="User name (add, rotate, deactivate, activate)")
     users_p.add_argument("--role", default="user", choices=["user", "admin"], help="Role of a new user (default: user)")
 
+    # Scheduler
+    sched_p = subparsers.add_parser(
+        "schedule", help="Scheduled tasks: list, add, remove, pause, resume, run, history",
+        description="Examples:\n"
+                    "  octopussy schedule add news --every 3600 --task \"Summarize today's AI news\"\n"
+                    "  octopussy schedule add report --at 16:00 --task \"Write the status report\"\n"
+                    "  octopussy schedule add morning --daily 08:00 --days mon-fri --task \"Plan my day\"\n"
+                    "  octopussy schedule history morning --full",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    sched_p.add_argument("action", choices=["list", "add", "remove", "pause", "resume", "run", "history"])
+    sched_p.add_argument("task_id", nargs="?", help="Task id (add, remove, pause, resume, run, history)")
+    sched_p.add_argument("--task", "--description", dest="description", default="",
+                         help="Task description: the exact instruction for the agent (agent tasks)")
+    sched_p.add_argument("--name", default="", help="Display name (default: the task id)")
+    sched_p.add_argument("--type", dest="action_type", default="agent_task",
+                         choices=["agent_task", "system_diagnosis", "wiki_index"], help="What the task runs")
+    when = sched_p.add_mutually_exclusive_group()
+    when.add_argument("--every", type=float, metavar="SECONDS", help="Run every N seconds")
+    when.add_argument("--at", metavar="TIME", help="Run once: HH:MM (next occurrence) or 'YYYY-MM-DD HH:MM'")
+    when.add_argument("--daily", metavar="HH:MM", help="Run every day at HH:MM")
+    sched_p.add_argument("--days", default="", help="With --daily: weekdays, e.g. mon,wed,fri or mon-fri")
+    sched_p.add_argument("--limit", type=int, default=10, help="history: number of runs (default 10)")
+    sched_p.add_argument("--full", action="store_true", help="history: print the full result text")
+
     # Token budgets
     budget_p = subparsers.add_parser("budget", help="Show token usage and remaining budget")
     budget_p.add_argument("user", nargs="?", help="Budget user (default: the CLI user cli:<login>)")
@@ -204,6 +228,8 @@ def main(args: List[str] = None):
         return _cmd_users(args, cfg)
     elif args.command == "budget":
         return _cmd_budget(args, cfg)
+    elif args.command == "schedule":
+        return _cmd_schedule(args, cfg)
     elif args.command == "run":
         full_task = " ".join(args.task)
         if cfg.jev.enabled:
@@ -235,6 +261,99 @@ def main(args: List[str] = None):
         return mcp_main(args.mcp_args)
     else:
         parser.print_help()
+
+def _expand_days(text: str) -> str:
+    """'mon-fri' -> 'mon,tue,wed,thu,fri'."""
+    names = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+    out = []
+    for part in [p.strip().lower() for p in text.replace(";", ",").split(",") if p.strip()]:
+        if "-" in part:
+            a, b = (x.strip()[:3] for x in part.split("-", 1))
+            if a in names and b in names:
+                i, j = names.index(a), names.index(b)
+                out.extend(names[i:j + 1] if i <= j else names[i:] + names[:j + 1])
+                continue
+        out.append(part)
+    return ",".join(out)
+
+
+def _cmd_schedule(args, cfg) -> int:
+    import datetime as _dt
+    from octopussy.scheduler.engine import TaskScheduler
+    sched = TaskScheduler(persistence_path=cfg.scheduler_path(), tick_interval=cfg.scheduler.tick_interval,
+                          timezone=cfg.scheduler.timezone or None)
+
+    def when(ts):
+        return _dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts else "-"
+
+    def need_id():
+        if not args.task_id:
+            print(f"[!] usage: octopussy schedule {args.action} <task_id>")
+            return False
+        if args.action != "add" and args.task_id not in sched.tasks:
+            print(f"[!] no task with id '{args.task_id}'. See: octopussy schedule list")
+            return False
+        return True
+
+    if args.action == "list":
+        tasks = sched.list_tasks()
+        if not tasks:
+            print("No scheduled tasks. Add one with: octopussy schedule add <id> --daily 08:00 --task \"...\"")
+        for t in tasks:
+            state = "" if t["enabled"] else " [paused]"
+            print(f"{t['id']}{state}: {t['name']} ({t['action_type']})")
+            print(f"    when: {t['schedule']}   next: {when(t['next_run'])}   last: {when(t['last_run'])} "
+                  f"{t['last_status']}   runs: {t['run_count']}")
+            if t.get("description"):
+                print(f"    task: {t['description']}")
+            if t.get("last_result"):
+                print(f"    last result: {t['last_result'][:200].replace(chr(10), ' ')}")
+        print(f"\nTasks: {sched.persistence_path}\nHistory: {sched.history_path}")
+        return 0
+    if args.action == "add":
+        if not need_id():
+            return 2
+        kw = dict(task_id=args.task_id, name=args.name or args.task_id, action_type=args.action_type,
+                  description=args.description)
+        if args.at:
+            kw.update(trigger_type="once", at=args.at)
+        elif args.daily:
+            kw.update(trigger_type="daily", time_of_day=args.daily, weekdays=_expand_days(args.days))
+        else:
+            kw.update(trigger_type="interval", interval_seconds=args.every or 3600.0)
+        try:
+            t = sched.add_task(**kw)
+        except ValueError as e:
+            print(f"[!] {e}")
+            return 2
+        print(f"[+] '{t.id}' scheduled: {t.schedule_text(sched.tz)}, next run {when(t.execute_at)}")
+        print("    A running 'octopussy ui' or 'octopussy serve' picks it up within a second.")
+        return 0
+    if not (args.action == "history" and not args.task_id) and not need_id():
+        return 2
+    if args.action == "remove":
+        sched.remove_task(args.task_id)
+        print(f"[-] '{args.task_id}' removed")
+    elif args.action in ("pause", "resume"):
+        sched.toggle_task(args.task_id, args.action == "resume")
+        print(f"[*] '{args.task_id}' {'resumed' if args.action == 'resume' else 'paused'}")
+    elif args.action == "run":
+        print(f"[*] running '{args.task_id}' now ...")
+        rec = sched.run_task_now(args.task_id)
+        print(f"[{'+' if rec['status'] == 'success' else '!'}] {rec['status']} in {rec['duration_s']} s")
+        print(rec.get("result") or rec.get("error") or "(no output)")
+        return 0 if rec["status"] == "success" else 1
+    elif args.action == "history":
+        runs = sched.history(args.task_id, limit=args.limit)
+        if not runs:
+            print("No runs yet.")
+        for r in runs:
+            print(f"--- {when(r['timestamp'])}  {r['status']}  ({r.get('trigger', 'schedule')}, "
+                  f"{r.get('duration_s', '?')} s)")
+            text = r.get("error") and f"Error: {r['error']}" or r.get("result") or "(no output)"
+            print(text if args.full else (text[:300] + (" ..." if len(text) > 300 else "")))
+    return 0
+
 
 def _cmd_tools(args, cfg) -> int:
     import json

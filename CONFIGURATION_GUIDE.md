@@ -80,7 +80,7 @@ These are the keys the loader reads (all optional):
                "allowed_senders": [] },
     "poll_adapters": []
   },
-  "scheduler": { "enabled": true, "persistence_path": "", "tick_interval": 1.0 },
+  "scheduler": { "enabled": true, "persistence_path": "", "tick_interval": 1.0, "timezone": "" },
   "security": {
     "require_login": true, "secret_key": "${OCTO_SECRET_KEY}", "session_hours": 12,
     "enforce_rbac": true, "user_max_risk": "moderate",
@@ -97,7 +97,7 @@ These are the keys the loader reads (all optional):
 | `memory` | Wiki folder (empty = `<data_dir>/wiki`), `INDEX.md` refresh, turns of a session sent as context, sessions folder |
 | `workflows` | Agent used by web UI, `run`, `agent`, scheduler and channels (`react` or `plan_execute`), step limits, defaults and maximum size of `octopussy team` |
 | `channels` | Inbound webhook, Telegram and e-mail listeners ([section 9](#9-channels-listeners-inbound-webhook-scheduler)) |
-| `scheduler` | On/off, file of the persisted tasks, tick |
+| `scheduler` | On/off, file of the persisted tasks, tick, time zone of "at 16:00" / "daily 08:00" (empty = system time zone) |
 | `security` | Login, roles, token budgets, PII redaction, input size, hosts the network tools may reach ([section 10](#10-web-ui-login-users-api-appearance)) |
 
 The older key names of `config.yaml` are understood as well: `memory.wiki.root_path`, `security.token_budget_default` / `token_budget_global`, `scheduler.engine_enabled`, `subagent_limit` (= `workflows.max_agents`), `workflows.coordinator.parallel_workers`, `redact_pii_and_secrets`. `security.enable_guardrails: false` is ignored with a warning.
@@ -130,6 +130,10 @@ Without `llm.model` the provider's default model is used (shown by `configure-ll
 
 Ollama is called with a context window of 16384 tokens (`OLLAMA_NUM_CTX` changes it), because Ollama cuts longer prompts without an error.
 
+Reasoning models (for example `muse-glimmer-1.5`, `qwen3`, `deepseek-r1`) think before every answer, which can take minutes on local hardware. Octopussy therefore sends `"think": false` to Ollama. `OLLAMA_THINK=true` turns thinking on, `OLLAMA_THINK=default` leaves the choice to the model. `<think>...</think>` text in an answer is removed.
+
+Tool calls: the agent asks for `Action: {"tool": ..., "arguments": {...}}`. Models trained on their own tool format often write tags instead, such as `<tool name="calculator">{"expression": "5*7"}</tool>`, `<tool-name="calculator">("expression": "5*7")</tool>`, `<tool_call>{...}</tool_call>`, `<function=calculator>{...}</function>` or `<invoke name="...">` with `<parameter>` elements, also with typographic quotes. These are recognised and executed as well, and native Ollama `tool_calls` are read too. The tool `llm_generate` (a second, nested LLM call) is hidden from the agent unless `allowed_tools` names it, so models write stories and other text themselves.
+
 Examples for provider pairs are in `examples/llm_configs/`. You can also generate a file:
 
 ```bash
@@ -160,6 +164,8 @@ export OCTO_LLM_MODEL=<model name on that server>
 | `OCTO_TEMPERATURE`, `OCTO_MAX_TOKENS` | Generation settings |
 | `OCTO_LLM_TIMEOUT` | Request timeout in seconds (`OLLAMA_TIMEOUT`, `OPENROUTER_TIMEOUT` win for those providers) |
 | `OCTO_LLM_STATUS_TIMEOUT` | Timeout of the status check (default 0.8) |
+| `OLLAMA_THINK` | `false` (default), `true` or `default`: thinking of reasoning models in Ollama |
+| `OLLAMA_NUM_CTX` | Context window for Ollama in tokens (default 16384) |
 
 Rules:
 - The file's `base_url` is used only for the file's own provider.
@@ -334,6 +340,50 @@ curl -s -X POST http://127.0.0.1:8088/webhook -H "X-Octopussy-Signature: $SIG" -
 - Runs inside `octopussy ui` and `octopussy serve` when `scheduler.enabled` is true.
 - Tasks are saved in `scheduler.persistence_path` (default `<data_dir>/scheduler/tasks.json`) and loaded again on start.
 - Agent tasks use the real LLM as user `scheduler` (role `user`, own budget) without an approver. Unknown actions are marked as failed.
+- Every run is stored with its full result (up to 20000 characters) in `<data_dir>/scheduler/history.jsonl`; the last 500 runs are kept.
+- Each due task runs in its own thread, so a long agent task does not hold up the others. A task that is still running is not started a second time.
+
+What a task does:
+
+| Type | Runs |
+|---|---|
+| `agent_task` | The agent with the **task description** as its instruction (required; stored as `action_payload.task`) |
+| `system_diagnosis` | Self-diagnosis and repair |
+| `wiki_index` | Rebuilds the wiki index |
+
+When it runs:
+
+| Schedule | Fields (API / CLI) | Example |
+|---|---|---|
+| Every N seconds | `trigger_type: "interval"`, `interval_seconds` / `--every` | every 3600 s |
+| Once | `trigger_type: "once"`, `at` (`"16:00"` = next 16:00, or `"2027-01-05 16:00"`) or `execute_at` (epoch) / `--at` | at 16:00 |
+| Every day | `trigger_type: "daily"`, `time_of_day` (`"08:00"`), optional `weekdays` (`[0,1,2,3,4]` or `"mon,tue"`; 0 = Monday) / `--daily`, `--days` | every day at 08:00 |
+| On an event | `trigger_type: "event"`, `event_name` | when `trigger_event` is called |
+
+Times are wall-clock times in `scheduler.timezone` (an IANA name such as `Europe/Berlin`; empty = the time zone of the computer running Octopussy). A daily task that was missed while Octopussy was not running is not repeated; it runs at its next time. A one-time task is paused after its run.
+
+Web UI: open **⏰ Scheduler**, choose the type, write the task description, choose *Every N seconds*, *Once at a time* or *Every day at a time*, and press **+ Add Task**. The list shows schedule, next run, last run, status and the start of the last result. **History** shows every run with its full result; **Run Now** starts a run in the background; **Pause**/**Resume** and **✕** change or delete the task.
+
+Command line (works while `ui` or `serve` runs; they pick up changes within a second):
+
+```bash
+python3 -m octopussy.cli schedule add news --every 3600 --task "Summarize today's Agentic AI news in five bullet points"
+python3 -m octopussy.cli schedule add report --at 16:00 --task "Write a short status report of the wiki"
+python3 -m octopussy.cli schedule add morning --daily 08:00 --days mon-fri --task "Plan my day"
+python3 -m octopussy.cli schedule list
+python3 -m octopussy.cli schedule history morning --full
+python3 -m octopussy.cli schedule run morning      # run now, print the result
+python3 -m octopussy.cli schedule pause morning    # resume, remove
+```
+
+API:
+
+```bash
+curl -X POST localhost:8080/api/scheduler -H 'Content-Type: application/json' \
+  -d '{"name": "Morning", "action_type": "agent_task", "description": "Plan my day",
+       "trigger_type": "daily", "time_of_day": "08:00", "weekdays": [0,1,2,3,4]}'
+curl 'localhost:8080/api/scheduler/history?task_id=<id>&limit=20'
+```
 
 ### Own channel
 
@@ -404,7 +454,8 @@ All `/api/*` paths need a login when `require_login` is on (HTTP 401 otherwise).
 | `GET /api/adapters` (`?probe=1`), `POST /api/adapters/configure` | Channels (configure: admin) |
 | `GET`, `POST /api/sessions`, `GET /api/sessions/history`, `POST /api/sessions/delete` | Own sessions (admins: all) |
 | `POST /api/llm/configure` | LLM settings, `scope` = `session` or `global` (global: admin) |
-| `GET`, `POST /api/scheduler`, `POST /api/scheduler/run_now`, `/delete` | Scheduled tasks (changes: admin, persisted) |
+| `GET`, `POST /api/scheduler`, `POST /api/scheduler/run_now` (`"background": true` returns at once), `/toggle`, `/delete` | Scheduled tasks (changes: admin, persisted); fields in [section 9](#scheduler) |
+| `GET /api/scheduler/history?task_id=&limit=` | Runs with full results, newest first |
 
 Colors are CSS variables in `:root` of `octopussy/ui/static/styles.css` (for example `--bg`, `--card-bg`, `--accent-cyan`, `--text`). Edit them and reload the page.
 
@@ -458,6 +509,7 @@ All runtime data is kept below one folder: `OCTOPUSSY_DATA_DIR`, else `data_dir`
 | `state/mcp_servers.json` | MCP servers added in the web UI | – |
 | `state/tool_permissions.json` | Tools disabled in the web UI | – |
 | `scheduler/tasks.json` | Scheduled tasks | `scheduler.persistence_path` |
+| `scheduler/history.jsonl` | Runs of the scheduled tasks with their results | next to `tasks.json` |
 
 Everything in this table survives a restart. Back up the data folder; keep `auth/` private.
 

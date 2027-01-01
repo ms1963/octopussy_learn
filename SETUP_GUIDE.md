@@ -206,7 +206,7 @@ Clicking the card cycles through `ENABLED`, `BYPASS` and `UNAVAILABLE`. With `EN
 
 - The tool policy panel (admins) disables tools for the whole server. The setting is saved in `data/state/tool_permissions.json` and survives a restart.
 - An MCP server added in the UI (admins) is connected immediately. If that fails, it is not added. Added servers are saved in `data/state/mcp_servers.json` and connected again after a restart; remove one with `POST /api/mcp/servers/delete`.
-- Scheduled tasks are saved in `data/scheduler/tasks.json` and survive a restart.
+- Scheduler (**⏰ Scheduler** button): choose *Agent task*, write the **task description** (the exact instruction the agent gets), then choose *Every N seconds*, *Once at a time* (for example today 16:00) or *Every day at a time* (for example 08:00, optionally only on some weekdays). **History** on a task shows every run with its full result. Tasks are saved in `data/scheduler/tasks.json`, runs in `data/scheduler/history.jsonl`; both survive a restart. On the command line: `python3 -m octopussy.cli schedule add morning --daily 08:00 --task "Plan my day"` and `python3 -m octopussy.cli schedule history morning --full`. Details: configuration guide, section 9.
 - Channels are configured with environment variables (see the configuration guide) or in the adapters panel.
 
 ### Sessions
@@ -227,6 +227,8 @@ The voice button uses the speech functions of your browser (Web Speech API). It 
 | `OFFLINE` with Ollama | Check `curl http://localhost:11434/api/tags` and that the model name matches exactly. |
 | Timeouts with a local model | Raise `OLLAMA_TIMEOUT` or `OCTO_LLM_TIMEOUT` (seconds; default for Ollama: 180) or use a smaller model. |
 | Ollama log shows the model process `killed` | Not enough memory: lower `OLLAMA_NUM_CTX` or use a smaller model. |
+| Answer is tag text like `<tool name="calculator">...</tool>` | Such tool calls are executed by current versions (see CHANGELOG). Update Octopussy. |
+| Very slow answers with a reasoning model (muse-glimmer, qwen3) | Thinking is off by default (`OLLAMA_THINK=false`). Large models (30B) still need a lot of memory and time per answer on a laptop; try a smaller tag or raise `OLLAMA_TIMEOUT`. |
 | `401 Unauthorized` from OpenRouter | Set `OPENROUTER_API_KEY` in the terminal that runs Octopussy. |
 | MCP warning at start | Start that server, or remove it from `octopussy.json`. Only MCP revision 2026-07-28 works. |
 | `web_search` error | DuckDuckGo is unreachable or blocks you; set `OCTO_SEARXNG_URL`. |

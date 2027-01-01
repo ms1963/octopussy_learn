@@ -198,6 +198,7 @@ class SchedulerConfig:
     enabled: bool = True
     persistence_path: str = ""          # empty = <data_dir>/scheduler/tasks.json
     tick_interval: float = 1.0
+    timezone: str = ""                  # IANA zone for "at 16:00"/"daily 08:00", empty = system time zone
 
 
 @dataclass
@@ -493,6 +494,7 @@ class OctopussyConfig:
             enabled=_bool(sc.get("enabled", sc.get("engine_enabled", True))),
             persistence_path=sc.get("persistence_path") or "",
             tick_interval=float(sc.get("tick_interval", 1.0)),
+            timezone=str(sc.get("timezone") or ""),
         )
 
         # Security
@@ -582,7 +584,7 @@ CONFIG_SCHEMA: Dict[str, Any] = {
                                     "password", "from_addr", "poll_interval", "allowed_senders")},
         "poll_adapters": None,
     },
-    "scheduler": {k: None for k in ("enabled", "engine_enabled", "persistence_path", "tick_interval")},
+    "scheduler": {k: None for k in ("enabled", "engine_enabled", "persistence_path", "tick_interval", "timezone")},
     "security": {k: None for k in ("require_login", "secret_key", "session_hours", "enforce_rbac", "user_max_risk",
                                    "per_user_token_budget", "token_budget_default", "global_token_budget",
                                    "token_budget_global", "budget_period", "redact_pii", "redact_pii_and_secrets",
