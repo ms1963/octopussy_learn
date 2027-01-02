@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.1] - 2027-01-02
+
+### Documentation
+- New article `docs/Eight_Arms_One_Mission.pdf` and `.docx` ("Eight Arms, One Mission: How to build your own agentic AI system"), linked from the README. No code changes apart from the version number.
+
 ## [2.5.0] - 2027-01-02
 
 ### Added
@@ -154,7 +159,8 @@ First public release of the Octopussy Agentic AI Platform on GitHub
 - Repository files: MIT `LICENSE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`,
   `.gitignore`, `.editorconfig`, issue and pull request templates.
 
-[Unreleased]: https://github.com/ms1963/octopussy_learn/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/ms1963/octopussy_learn/compare/v2.5.1...HEAD
+[2.5.1]: https://github.com/ms1963/octopussy_learn/compare/v2.5.0...v2.5.1
 [2.5.0]: https://github.com/ms1963/octopussy_learn/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/ms1963/octopussy_learn/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/ms1963/octopussy_learn/compare/v2.2.1...v2.3.0
