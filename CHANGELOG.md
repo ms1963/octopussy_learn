@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.5.1] - 2027-01-02
 
 ### Documentation
-- New article `docs/Eight_Arms_One_Mission.docx` ("Eight Arms, One Mission: How to build your own agentic AI system"), linked from the README. No code changes apart from the version number.
+- New article `docs/Eight_Arms_One_Mission.pdf` and `.docx` ("Eight Arms, One Mission: How to build your own agentic AI system"), linked from the README. No code changes apart from the version number.
 
 ## [2.5.0] - 2027-01-02
 

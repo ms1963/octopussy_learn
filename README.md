@@ -17,7 +17,7 @@ I developed Octopussy to have a **basic Agentic AI platform in Python for teachi
 
 ## Article: Eight Arms, One Mission
 
-[**Eight Arms, One Mission: How to build your own agentic AI system**](docs/Eight_Arms_One_Mission.docx) (Word, about 5 MB) explains how AI agents work and how to build your own, using Octopussy as the example. It accompanies the course "Building Your Own Agentic AI System", Parts 0 to 6, and contains the slide figures. The text reflects the state of January 2027 (Octopussy_learn 2.4.0 / 2.5.0).
+[**Eight Arms, One Mission: How to build your own agentic AI system**](docs/Eight_Arms_One_Mission.pdf) (PDF; also as [Word](docs/Eight_Arms_One_Mission.docx)) explains how AI agents work and how to build your own, using Octopussy as the example. It accompanies the course "Building Your Own Agentic AI System", Parts 0 to 6, and contains the slide figures. The text reflects the state of January 2027 (Octopussy_learn 2.4.0 / 2.5.0).
 
 ---
 
