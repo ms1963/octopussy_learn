@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.0] - 2027-01-02
+
+### Added
+- Admin command for token budgets: `octopussy budget <user> --set <tokens>` (own limit per period, `0` = unlimited), `--clear` (default applies again), `--reset` (usage of the current period to 0) and `octopussy budget --list` (all users with usage or an own limit). The output names the effective limit, marks own limits and warns when the global budget is smaller.
+- `GET /api/budget`: `per_user_budget` is now the effective limit of the signed-in user; the configured default is in `default_user_budget`. Admin stats include `user_limits`.
+
+### Fixed
+- Processes that share `<data_dir>/security/token_usage.json` (web UI, `octopussy serve`, CLI runs) read the file again when another process changed it. Before, a running server kept its own copy in memory and overwrote limits or resets written by another process, and each process booked usage on its own copy.
+
+### Documentation
+- README, CONFIGURATION_GUIDE (token budgets: one user gets more tokens, budget names), SETUP_GUIDE and the `security` help topic describe the new options.
+
 ## [2.4.0] - 2027-01-01
 
 Documentation release: all documents describe the state of 2.3.0 and later.
@@ -142,7 +154,8 @@ First public release of the Octopussy Agentic AI Platform on GitHub
 - Repository files: MIT `LICENSE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`,
   `.gitignore`, `.editorconfig`, issue and pull request templates.
 
-[Unreleased]: https://github.com/ms1963/octopussy_learn/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/ms1963/octopussy_learn/compare/v2.5.0...HEAD
+[2.5.0]: https://github.com/ms1963/octopussy_learn/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/ms1963/octopussy_learn/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/ms1963/octopussy_learn/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/ms1963/octopussy_learn/compare/v2.2.0...v2.2.1

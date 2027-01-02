@@ -89,8 +89,22 @@ def main(args: List[str] = None):
     sched_p.add_argument("--full", action="store_true", help="history: print the full result text")
 
     # Token budgets
-    budget_p = subparsers.add_parser("budget", help="Show token usage and remaining budget")
+    budget_p = subparsers.add_parser(
+        "budget", help="Show token usage; admin: set, clear or reset the budget of one user",
+        description="Without options: show the budget of one user. The options change "
+                    "<data_dir>/security/token_usage.json; running servers pick the change up "
+                    "with their next request. Budget users: web login name, cli:<login> or "
+                    "OCTOPUSSY_USER, scheduler, telegram:<chat id>, email:<address>, webhook:<sender>.")
     budget_p.add_argument("user", nargs="?", help="Budget user (default: the CLI user cli:<login>)")
+    budget_act = budget_p.add_mutually_exclusive_group()
+    budget_act.add_argument("--set", dest="set_limit", type=int, metavar="TOKENS",
+                            help="Give the user an own limit per period (0 = unlimited)")
+    budget_act.add_argument("--clear", action="store_true",
+                            help="Remove the user's own limit; the default applies again")
+    budget_act.add_argument("--reset", action="store_true",
+                            help="Set the user's usage of the current period to zero")
+    budget_act.add_argument("--list", action="store_true",
+                            help="List all users with usage or an own limit")
 
     # help / manual
     help_p = subparsers.add_parser("help", help="Show system documentation manual")
@@ -592,20 +606,56 @@ def _cmd_users(args, cfg) -> int:
     return 0
 
 
+def _fmt_tokens(n) -> str:
+    return "unlimited" if n is None or n == 0 else f"{int(n):,}"
+
+
 def _cmd_budget(args, cfg) -> int:
+    """Show a budget; --set/--clear/--reset/--list are admin actions of the local operator."""
     from octopussy.llm.budgeted import get_budget_manager
     sec = cfg.security
     mgr = get_budget_manager(cfg)
+    if args.list:
+        stats = mgr.get_stats()
+        users = sorted(set(stats["user_usage"]) | set(stats["user_limits"]))
+        print(f"=== Token budgets ({sec.budget_period}, period {stats['period_key']}) ===")
+        print(f"Default per user: {_fmt_tokens(sec.per_user_token_budget)}   "
+              f"Global: {_fmt_tokens(sec.global_token_budget)} (used {stats['global_usage']:,})")
+        if not users:
+            print("No user has used tokens or an own limit in this period.")
+        for u in users:
+            own = u in stats["user_limits"]
+            print(f"- {u}: used {stats['user_usage'].get(u, 0):,} of {_fmt_tokens(mgr.limit_for(u))}"
+                  f"{' (own limit)' if own else ''}")
+        return 0
     user = args.user or cli_user()
+    try:
+        if args.set_limit is not None:
+            mgr.set_user_limit(user, args.set_limit)
+            print(f"[OK] {user}: own limit {_fmt_tokens(args.set_limit)} tokens per {sec.budget_period} period")
+        elif args.clear:
+            if mgr.clear_user_limit(user):
+                print(f"[OK] {user}: own limit removed, default {_fmt_tokens(sec.per_user_token_budget)} applies")
+            else:
+                print(f"[*] {user} has no own limit; default {_fmt_tokens(sec.per_user_token_budget)} applies")
+        elif args.reset:
+            mgr.reset_user(user)
+            print(f"[OK] {user}: usage of the current period set to 0 (global usage unchanged)")
+    except ValueError as e:
+        print(f"[!] {e}")
+        return 1
+    limit = mgr.limit_for(user)
     remaining = mgr.remaining(user)
     print(f"=== Token budget ({sec.budget_period}) ===")
-    print(f"Per-user budget : {sec.per_user_token_budget or 'unlimited'}")
-    print(f"Global budget   : {sec.global_token_budget or 'unlimited'}")
-    print(f"User {user}: used {mgr.get_user_usage(user)}, remaining "
-          f"{'unlimited' if remaining is None else remaining}")
-    print(f"All users       : used {mgr.get_global_usage()}")
+    print(f"Per-user budget : {_fmt_tokens(limit)}"
+          f"{' (own limit)' if mgr.has_own_limit(user) else ' (default)'}")
+    print(f"Global budget   : {_fmt_tokens(sec.global_token_budget)}")
+    print(f"User {user}: used {mgr.get_user_usage(user):,}, remaining "
+          f"{'unlimited' if remaining is None else f'{remaining:,}'}")
+    print(f"All users       : used {mgr.get_global_usage():,}")
+    if sec.global_token_budget and limit and limit > sec.global_token_budget:
+        print("[*] The global budget is smaller than this limit and stops the user first.")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -133,7 +133,11 @@ Login, roles, budgets
 The web UI needs an API key (data/auth/admin_key.txt or OCTOPUSSY_ADMIN_KEY).
 - octopussy users add <name> [--role admin] | list | rotate | deactivate
 Role 'user' gets own sessions and tools up to security.user_max_risk.
-Token budgets per user and in total per month: octopussy budget [user]
+Token budgets per user and in total per period (security.budget_period):
+- octopussy budget [user]                 used and remaining tokens
+- octopussy budget alice --set 500000     own limit for one user (0 = unlimited)
+- octopussy budget alice --clear | --reset | octopussy budget --list
+Admins have no larger budget by default: give them an own limit the same way.
         """
     }
 

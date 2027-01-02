@@ -435,6 +435,20 @@ Every LLM call of the web UI, the CLI (`run`, `agent`, `team`, user `OCTOPUSSY_U
 - An exhausted budget gives HTTP 429 in the web UI and exit code 2 in `run`/`agent`.
 - Check: `python3 -m octopussy.cli budget [user]` or `GET /api/budget`.
 
+**One user gets more (or fewer) tokens.** Admins have no larger budget by default; every user starts with `per_user_token_budget`. The local operator changes the limit of one user on the command line:
+
+```bash
+python3 -m octopussy.cli budget alice --set 500000   # own limit per period, 0 = unlimited
+python3 -m octopussy.cli budget alice --clear        # remove it, the default applies again
+python3 -m octopussy.cli budget alice --reset        # usage of the current period back to 0
+python3 -m octopussy.cli budget --list               # everybody with usage or an own limit
+```
+
+- Use the budget name under which the tokens are booked: the login name in the web UI, `cli:<login>` (or `OCTOPUSSY_USER`) on the command line, `scheduler`, `telegram:<chat id>`, `email:<address>`, `webhook:<sender>`.
+- Own limits are kept in `user_limits` of `token_usage.json` and survive a new period. Running processes (web UI, `serve`) read the file again before each check, so no restart is needed.
+- The global budget still applies: raise `global_token_budget` as well if it is smaller.
+- `GET /api/budget` reports the effective limit of the signed-in user in `per_user_budget` and the configured default in `default_user_budget`.
+
 ### API
 
 All `/api/*` paths need a login when `require_login` is on (HTTP 401 otherwise). "Admin" = admin role required.

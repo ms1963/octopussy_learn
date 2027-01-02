@@ -132,7 +132,7 @@ python3 -m octopussy.cli -c my-openrouter.json ui --host 127.0.0.1
 
 Open **`http://localhost:8080`** and sign in with the admin key from `data/auth/admin_key.txt` (written on the first start; keep it private) or the value of `OCTOPUSSY_ADMIN_KEY`. More users: `python3 -m octopussy.cli users add <name> [--role admin]`.
 
-The sample files allow 100,000 tokens per user and 500,000 tokens in total per month. Change `per_user_token_budget` and `global_token_budget` in the `security` block if you need more.
+The sample files allow 100,000 tokens per user and 500,000 tokens in total per month. Change `per_user_token_budget` and `global_token_budget` in the `security` block if you need more, or give one user an own limit with `python3 -m octopussy.cli budget <user> --set <tokens>`.
 
 To answer Telegram, e-mail or inbound webhooks without the console, run `python3 -m octopussy.cli serve` (see section 9 of the configuration guide).
 
