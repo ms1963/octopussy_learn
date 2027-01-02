@@ -194,6 +194,9 @@ The web UI has the same functions under **⏰ Scheduler** (with a **History** pa
 python3 -m octopussy.cli users add alice               # prints the API key once; --role admin for admins
 python3 -m octopussy.cli users list
 python3 -m octopussy.cli budget alice                  # used and remaining tokens
+python3 -m octopussy.cli budget alice --set 500000     # own limit for alice (0 = unlimited); also for admins
+python3 -m octopussy.cli budget alice --clear          # back to the default; --reset sets the usage to 0
+python3 -m octopussy.cli budget --list                 # all users with usage or an own limit
 python3 -m octopussy.cli serve                         # scheduler, Telegram/e-mail listeners, inbound webhook without the UI
 ```
 

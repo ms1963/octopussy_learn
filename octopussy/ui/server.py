@@ -875,7 +875,8 @@ class OctopussyHandler(SimpleHTTPRequestHandler):
         payload = {
             "user": me,
             "period": cfg.security.budget_period,
-            "per_user_budget": cfg.security.per_user_token_budget,
+            "per_user_budget": mgr.limit_for(me),
+            "default_user_budget": cfg.security.per_user_token_budget,
             "global_budget": cfg.security.global_token_budget,
             "used": mgr.get_user_usage(me),
             "remaining": mgr.remaining(me),
